@@ -149,6 +149,25 @@ def user() -> int:
         return pwd.getpwnam(USER).pw_uid
 
 
+def gpu_groups(devices: tuple[str, ...] = ("/dev/kfd", "/dev/dri")) -> list[str]:
+    """The groups that own the GPU's device files. In a container they are often not
+    called `render`: whatever the host passed through decides.
+    """
+    import grp
+
+    found: list[str] = []
+    for top in map(Path, devices):
+        files = sorted(top.glob("renderD*")) if top.is_dir() else [top]
+        for file in files:
+            try:
+                name = grp.getgrgid(file.stat().st_gid).gr_name
+            except (OSError, KeyError):
+                continue
+            if name != "root" and name not in found:
+                found.append(name)
+    return found or ["render", "video"]
+
+
 def certificate(config: Config, paths: Paths) -> bool:
     """A self-signed certificate for the configured names (and this machine itself);
     kept as long as the names stay the same.
@@ -156,7 +175,8 @@ def certificate(config: Config, paths: Paths) -> bool:
     import ipaddress
 
     entries = []
-    for name in [*config.names, "localhost", "127.0.0.1"]:
+    own = [] if config.host in ("0.0.0.0", "::") else [config.host]
+    for name in [*config.names, *own, "localhost", "127.0.0.1"]:
         try:
             entries.append(f"IP:{ipaddress.ip_address(name)}")
         except ValueError:

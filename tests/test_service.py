@@ -93,6 +93,23 @@ class RenderTest(unittest.TestCase):
         self.assertIn("ip saddr { 192.0.2.0/24 } accept", fence)
         self.assertIn("tcp dport 9444 counter drop", fence)
 
+    def test_the_service_joins_the_groups_that_own_the_gpu(self):
+        import grp
+        import os
+
+        folder = Path(tempfile.mkdtemp())
+        (folder / "renderD128").touch()
+        mine = grp.getgrgid(os.getgid()).gr_name
+        self.assertEqual(host.gpu_groups((str(folder),)), [mine] if mine != "root" else ["render", "video"])
+        self.assertEqual(host.gpu_groups(("/nonexistent",)), ["render", "video"])
+        self.assertIn("SupplementaryGroups=gpu-a\n", render.unit(self.config, self.paths, ["gpu-a"]))
+
+    def test_the_service_checks_itself_where_it_listens(self):
+        """Found in the lab: bound to one address, `apply` waited on 127.0.0.1 for ever."""
+        self.assertEqual(manage.local_address(self.config), "127.0.0.1")
+        bound = config.parse(changed(lambda c: c["listen"].update(host="172.29.0.2")))
+        self.assertEqual(manage.local_address(bound), "172.29.0.2")
+
     def test_the_context_of_one_request(self):
         shared = config.parse(changed(lambda c: c["models"][0]["options"].update(parallel=4)))
         self.assertEqual(manage.context_of(shared, shared.models[0]), 65536)

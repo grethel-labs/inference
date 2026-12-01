@@ -64,7 +64,7 @@ def presets(config: Config, paths: Paths) -> str:
     return "\n".join(lines) + "\n"
 
 
-def unit(config: Config, paths: Paths) -> str:
+def unit(config: Config, paths: Paths, groups: list[str] | None = None) -> str:
     server = paths.current / "llama-server"
     command = " ".join(
         [
@@ -97,7 +97,7 @@ Requires=inference-fence.service
 [Service]
 User={USER}
 Group={USER}
-SupplementaryGroups=render video
+SupplementaryGroups={' '.join(groups or ['render', 'video'])}
 Environment=LD_LIBRARY_PATH={paths.current}
 Environment=XDG_CACHE_HOME=/var/cache/inference
 Environment=LLAMA_CACHE=/var/cache/inference/llama

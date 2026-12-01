@@ -25,3 +25,9 @@ Measured through OpsTend with Qwen3.6-35B-A3B: answers after looking things up i
 Found while connecting: with thinking on, the model spent OpsTend's short test reply
 on thoughts and returned no text, and every answer took twice as long. The example
 configuration therefore sets `reasoning: off` and offers a second entry with thinking.
+
+The lab's model container runs this service since 1 December 2026, reached through a
+TCP relay on its host: `listen.host` is the container's own address, `listen.allow_from`
+the relay, and `listen.names` the address clients use. Found while moving it there: bound
+to one address, `apply` checked itself on 127.0.0.1 and waited for ever; and the GPU
+devices passed into the container belonged to a group not called `render`. Both fixed.

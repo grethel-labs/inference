@@ -53,9 +53,9 @@ def plan(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     wanted = render.presets(config, paths)
     if not paths.presets.exists() or paths.presets.read_text() != wanted:
         steps.append("write the model presets")
-    if not paths.unit.exists() or paths.unit.read_text() != render.unit(config, paths).replace(
-        "${CREDENTIALS_DIRECTORY}", "%d"
-    ):
+    groups = host.gpu_groups() if args.root == "/" else None
+    wanted_unit = render.unit(config, paths, groups).replace("${CREDENTIALS_DIRECTORY}", "%d")
+    if not paths.unit.exists() or paths.unit.read_text() != wanted_unit:
         steps.append("write the service and restart it")
     return {
         "result": "planned",
@@ -69,7 +69,12 @@ def _api(config: Config, paths: Paths) -> Api:
     known = keys.read(paths.keys)
     if "service" not in known:
         raise RuntimeError("the service is not installed: run apply")
-    return Api(config.port, paths.cert, known["service"])
+    return Api(config.port, paths.cert, known["service"], local_address(config))
+
+
+def local_address(config: Config) -> str:
+    """Where this machine reaches its own server: where it listens, or loopback."""
+    return "127.0.0.1" if config.host in ("0.0.0.0", "::") else config.host
 
 
 def apply(config: Config, args: argparse.Namespace) -> dict[str, Any]:
@@ -101,7 +106,8 @@ def apply(config: Config, args: argparse.Namespace) -> dict[str, Any]:
         changed.append("keys")
     if host.write(paths.presets, render.presets(config, paths)):
         changed.append("models")
-    unit = render.unit(config, paths).replace("${CREDENTIALS_DIRECTORY}", "%d")
+    groups = host.gpu_groups() if live else None
+    unit = render.unit(config, paths, groups).replace("${CREDENTIALS_DIRECTORY}", "%d")
     if host.write(paths.unit, unit):
         changed.append("service")
     if host.write(paths.fence, render.fence(config, uid), 0o644) | host.write(
