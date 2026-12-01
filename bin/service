@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""The service contract: `bin/service OPERATION --config PATH [--format human|json]`.
+
+validate   check the configuration (changes nothing, connects nowhere)
+plan       say what apply would download and change (reads this machine only)
+apply      install or update the engine, the models and the service (root)
+status     what runs and which models are loaded
+health     the API answers and the default model calls a tool correctly
+bench      measure speed and tool calling of every model (or --model ID)
+models     list models; --load ID or --unload ID
+key        add, list or revoke API keys: --add NAME, --revoke NAME, --list
+connect    what a client such as OpsTend needs: address, certificate, a key, models
+destroy    stop and remove the service; models stay unless --purge (root)
+
+`backup` and `restore` do nothing: models are downloaded again from their checked
+sources. Invalid configuration: exit code 2. Unknown or not applicable: 3.
+Failure: 1. Configuration content and keys are never logged.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from inference import manage  # noqa: E402
+from inference.config import Invalid, load  # noqa: E402
+
+OPERATIONS = (
+    "validate", "plan", "apply", "status", "health", "bench", "models", "key", "connect",
+    "backup", "restore", "upgrade", "destroy",
+)  # fmt: skip
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("operation", choices=OPERATIONS)
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--format", choices=("human", "json"), default="human")
+    parser.add_argument("--root", default="/", help="install below this folder (for tests)")
+    parser.add_argument("--model", help="bench: only this model")
+    parser.add_argument("--load", help="models: load this one")
+    parser.add_argument("--unload", help="models: unload this one")
+    parser.add_argument("--add", help="key: a new key for this client")
+    parser.add_argument("--revoke", help="key: revoke this client's key")
+    parser.add_argument("--list", action="store_true", help="key: names of the clients")
+    parser.add_argument("--client", default="opstend", help="connect: whose key to show")
+    parser.add_argument("--purge", action="store_true", help="destroy: delete models and keys too")
+    args = parser.parse_args()
+    result: dict = {"operation": args.operation, "service": "inference"}
+    code = 0
+    try:
+        config = load(args.config)
+        if args.operation in ("apply", "destroy", "key", "connect") and args.root == "/" and os.geteuid() != 0:
+            raise PermissionError(f"{args.operation} needs root")
+        found = manage.OPERATIONS.get(args.operation)
+        if found is None:
+            result.update(result="not_applicable" if args.operation != "upgrade" else "use_apply")
+            code = 3
+        else:
+            result.update(found(config, args))
+            if result.get("result") == "unhealthy":
+                code = 1
+    except (Invalid, json.JSONDecodeError, UnicodeError) as exc:
+        result.update(result="invalid_config", error=str(exc))
+        code = 2
+    except FileNotFoundError as exc:
+        result.update(result="invalid_config" if str(args.config) in str(exc) else "failed", error=str(exc))
+        code = 2 if str(args.config) in str(exc) else 1
+    except (OSError, RuntimeError, ValueError, PermissionError, subprocess.SubprocessError) as exc:
+        detail = getattr(exc, "stderr", "") or ""
+        result.update(result="failed", error=f"{exc} {detail.strip()[:300]}".strip())
+        code = 1
+    if args.format == "json":
+        print(json.dumps(result, sort_keys=True))
+    else:
+        manage.show(result)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

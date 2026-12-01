@@ -1,0 +1,87 @@
+{
+  "service": "inference",
+  "environment": "strix-halo",
+  "engine": {
+    "name": "llama.cpp",
+    "build": "b12835",
+    "backend": "vulkan",
+    "arch": "x64",
+    "sha256": "e4f9d201b20b3063e237ceade27d79a49d8644a2494947cd407cf114c807e320"
+  },
+  "listen": {
+    "host": "0.0.0.0",
+    "port": 9444,
+    "names": [
+      "192.0.2.10"
+    ],
+    "allow_from": [
+      "192.0.2.0/24"
+    ]
+  },
+  "models_max": 1,
+  "defaults": {
+    "n-gpu-layers": 999,
+    "flash-attn": "on",
+    "cache-type-k": "q8_0",
+    "cache-type-v": "q8_0",
+    "batch-size": 4096,
+    "ubatch-size": 2048,
+    "threads": 8
+  },
+  "models": [
+    {
+      "id": "qwen3.6-35b-a3b",
+      "license": "apache-2.0",
+      "default": true,
+      "model": {
+        "url": "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+        "sha256": "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1",
+        "size": 22853663008
+      },
+      "options": {
+        "ctx-size": 262144,
+        "parallel": 1,
+        "spec-type": "draft-mtp",
+        "spec-draft-n-max": 2,
+        "reasoning": "off"
+      }
+    },
+    {
+      "id": "qwen3.6-35b-a3b-thinking",
+      "license": "apache-2.0",
+      "model": {
+        "url": "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+        "sha256": "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1",
+        "size": 22853663008
+      },
+      "options": {
+        "ctx-size": 262144,
+        "parallel": 1,
+        "spec-type": "draft-mtp",
+        "spec-draft-n-max": 2,
+        "reasoning": "on"
+      }
+    },
+    {
+      "id": "gemma-4-26b-a4b",
+      "license": "apache-2.0",
+      "model": {
+        "url": "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/c099eb48e663fd284577b04978a94ffccb261841/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+        "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
+        "size": 16947541728
+      },
+      "draft": {
+        "url": "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/c099eb48e663fd284577b04978a94ffccb261841/mtp-gemma-4-26B-A4B-it.gguf",
+        "sha256": "6326fb9f5e487aa8dcdd313a091e3c67724cb2a666ec3b7d2895b5b26d93ed1b",
+        "size": 461766816
+      },
+      "options": {
+        "ctx-size": 131072,
+        "parallel": 1,
+        "spec-type": "draft-mtp",
+        "spec-draft-n-max": 3,
+        "reasoning": "off"
+      }
+    }
+  ]
+}
