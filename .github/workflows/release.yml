@@ -1,0 +1,201 @@
+name: Release
+# A tag vX.Y.Z on a commit of main builds, tries, signs and publishes the images
+# ghcr.io/grethel-labs/inference:X.Y.Z and :X.Y.Z-vulkan and a GitHub release.
+# docs/releasing.md says how a version is chosen and how to check what was published.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/grethel-labs/inference
+jobs:
+  build:
+    name: Build ${{ matrix.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        variant: [cpu, vulkan]
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      cpu: ${{ steps.digest.outputs.cpu }}
+      vulkan: ${{ steps.digest.outputs.vulkan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tag is the version in the code, has its changelog entry and is on main
+        id: version
+        run: |
+          version=$(python3 -c 'import inference; print(inference.__version__)')
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "tag $GITHUB_REF_NAME, code $version"; exit 1; }
+          grep -q "^## $version " CHANGELOG.md || { echo "CHANGELOG.md has no entry for $version"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "the tag is not on main"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Pushed by digest only: the tag is set after the image was tried.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: push
+        with:
+          context: .
+          file: container/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            BACKEND=${{ matrix.variant }}
+            VERSION=${{ steps.version.outputs.version }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: false
+      - id: digest
+        env:
+          VARIANT: ${{ matrix.variant }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: echo "$VARIANT=$DIGEST" >> "$GITHUB_OUTPUT"
+
+  try:
+    name: Try ${{ matrix.variant }} on ${{ matrix.runner }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      matrix:
+        variant: [cpu, vulkan]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The pushed image, sealed, as a client, through an upgrade and a restore
+        env:
+          VARIANT: ${{ matrix.variant }}
+          DIGEST: ${{ matrix.variant == 'cpu' && needs.build.outputs.cpu || needs.build.outputs.vulkan }}
+        run: |
+          docker pull --quiet "$IMAGE@$DIGEST"
+          scripts/ci-container.sh "$IMAGE@$DIGEST" "$VARIANT"
+
+  publish:
+    name: Sign and publish
+    needs: [build, try]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # the GitHub release
+      packages: write # tags, signatures and attestations in the registry
+      id-token: write # keyless signing: this workflow's identity, from GitHub
+      attestations: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      CPU: ${{ needs.build.outputs.cpu }}
+      VULKAN: ${{ needs.build.outputs.vulkan }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: v3.1.4
+      - uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        id: syft
+        with:
+          syft-version: v1.57.2
+      - name: Tags
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$CPU"
+          docker buildx imagetools create --tag "$IMAGE:$VERSION-vulkan" "$IMAGE@$VULKAN"
+      - name: Sign (Sigstore, keyless)
+        run: cosign sign --yes "$IMAGE@$CPU" "$IMAGE@$VULKAN"
+      - name: SBOM (CycloneDX) per image and architecture, attested to the image
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+        run: |
+          mkdir out
+          for variant in cpu vulkan; do
+            digest=$CPU; [ "$variant" = cpu ] || digest=$VULKAN
+            for arch in amd64 arm64; do
+              file="out/inference-$VERSION-$variant-$arch.cdx.json"
+              "$SYFT" scan "registry:$IMAGE@$digest" --platform "linux/$arch" --output "cyclonedx-json=$file"
+              cosign attest --yes --type cyclonedx --predicate "$file" "$IMAGE@$digest"
+            done
+          done
+      - name: Provenance (cpu)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ needs.build.outputs.cpu }}
+          push-to-registry: true
+      - name: Provenance (vulkan)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ needs.build.outputs.vulkan }}
+          push-to-registry: true
+      - name: Check what was published, the way docs/releasing.md says
+        run: |
+          identity="https://github.com/grethel-labs/inference/.github/workflows/release.yml@refs/tags/v$VERSION"
+          issuer=https://token.actions.githubusercontent.com
+          for digest in "$CPU" "$VULKAN"; do
+            cosign verify "$IMAGE@$digest" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" > /dev/null
+            cosign verify-attestation "$IMAGE@$digest" --type cyclonedx \
+              --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" > /dev/null
+            gh attestation verify "oci://$IMAGE@$digest" --repo grethel-labs/inference > /dev/null
+          done
+          echo "signatures, SBOM attestations and provenance verify"
+      - name: Adapter manifests with this release's images
+        run: |
+          for pair in "adapter.yaml:$VERSION@$CPU" "adapter-vulkan.yaml:$VERSION-vulkan@$VULKAN"; do
+            file=${pair%%:*}; ref=${pair#*:}
+            sed -E "s|^( *image: $IMAGE):.*|\1:$ref|; s|^version: .*|version: \"$VERSION\"|" "integration/opstend/$file" > "out/opstend-$file"
+            grep -q "image: $IMAGE:$ref" "out/opstend-$file"
+          done
+          cp models/table.json out/models-table.json
+      - name: GitHub release
+        run: |
+          {
+            awk -v v="$VERSION" '$0 ~ "^## " v " " {on=1; next} /^## / {on=0} on' CHANGELOG.md
+            cat <<NOTES
+
+          ## Images
+
+          | Variant | Image | Digest |
+          | --- | --- | --- |
+          | CPU | \`$IMAGE:$VERSION\` | \`$CPU\` |
+          | Vulkan | \`$IMAGE:$VERSION-vulkan\` | \`$VULKAN\` |
+
+          Both for amd64 and arm64, with llama.cpp $(python3 -c 'import json; e=json.load(open("container/engine.json")); print(e["build"], "(" + e["release"] + ")")').
+          Signed with Sigstore; a CycloneDX SBOM per architecture and build provenance are attached to
+          the images. How to check them: docs/releasing.md.
+          NOTES
+          } > notes.md
+          flag=""; case "$VERSION" in 0.*) flag="--prerelease" ;; esac
+          gh release create "v$VERSION" --verify-tag --title "$VERSION" --notes-file notes.md $flag out/*

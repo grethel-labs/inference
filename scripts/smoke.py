@@ -67,6 +67,7 @@ def main() -> int:
     parser.add_argument("--key", required=True)
     parser.add_argument("--model", required=True)
     parser.add_argument("--wait", type=int, default=0, help="seconds to wait for the API to answer")
+    parser.add_argument("--no-tool-call", action="store_true", help="for a model whose chat template knows no tools")
     args = parser.parse_args()
     client = Client(args.url, args.ca, args.key)
     failed: list[str] = []
@@ -112,18 +113,19 @@ def main() -> int:
     check("a chat completion comes back", status == 200 and bool((message.get("content") or "").strip()), body)
     check("it counts tokens", (answer.get("usage") or {}).get("completion_tokens", 0) > 0, answer.get("usage"))
 
-    status, body = client.call(
-        "/v1/chat/completions",
-        {"model": args.model, "messages": [{"role": "user", "content": "How much memory does the machine linux:alpha have?"}],
-         "tools": [TOOL], "tool_choice": "required", "max_tokens": 120, "temperature": 0},
-    )  # fmt: skip
-    calls = ((json.loads(body).get("choices") or [{}])[0].get("message", {}).get("tool_calls") or []) if status == 200 else []
-    try:
-        arguments = json.loads(calls[0]["function"]["arguments"])
-        called = calls[0]["function"]["name"] == "get_system" and isinstance(arguments.get("id"), str)
-    except (IndexError, KeyError, ValueError, AttributeError):
-        called = False
-    check("a tool call comes back with the tool's name and valid arguments", called, body)
+    if not args.no_tool_call:
+        status, body = client.call(
+            "/v1/chat/completions",
+            {"model": args.model, "messages": [{"role": "user", "content": "How much memory does the machine linux:alpha have?"}],
+             "tools": [TOOL], "tool_choice": "required", "max_tokens": 120, "temperature": 0},
+        )  # fmt: skip
+        calls = ((json.loads(body).get("choices") or [{}])[0].get("message", {}).get("tool_calls") or []) if status == 200 else []
+        try:
+            arguments = json.loads(calls[0]["function"]["arguments"])
+            called = calls[0]["function"]["name"] == "get_system" and isinstance(arguments.get("id"), str)
+        except (IndexError, KeyError, ValueError, AttributeError):
+            called = False
+        check("a tool call comes back with the tool's name and valid arguments", called, body)
 
     status, body = client.call(
         "/v1/chat/completions",

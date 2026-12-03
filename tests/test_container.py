@@ -46,10 +46,10 @@ def entry(name, content, default=True):
 
 class SettingsTest(unittest.TestCase):
     def test_models_come_from_the_table(self):
-        given = container.settings({"INFERENCE_MODELS": "smollm2-135m-instruct, qwen3.5-4b", "INFERENCE_NAMES": "192.0.2.10"})
+        given = container.settings({"INFERENCE_MODELS": "qwen3-0.6b, qwen3.5-4b", "INFERENCE_NAMES": "192.0.2.10"})
         engine = {"name": "llama.cpp", "build": "b12359", "backend": "cpu", "arch": "x64", "sha256": "0" * 64}
         raw = container.raw_config(given, engine, table.load())
-        self.assertEqual([m["id"] for m in raw["models"]], ["smollm2-135m-instruct", "qwen3.5-4b"])
+        self.assertEqual([m["id"] for m in raw["models"]], ["qwen3-0.6b", "qwen3.5-4b"])
         self.assertEqual([m.get("default", False) for m in raw["models"]], [True, False])
         self.assertEqual(raw["listen"]["names"], ["192.0.2.10"])
         self.assertEqual(raw["listen"]["port"], 9444)
@@ -58,7 +58,7 @@ class SettingsTest(unittest.TestCase):
     def test_what_is_not_in_the_table_is_refused(self):
         engine = {"name": "llama.cpp", "build": "b12359", "backend": "cpu", "arch": "x64", "sha256": "0" * 64}
         for env in ({}, {"INFERENCE_MODELS": "something-else"}, {"INFERENCE_MODELS": "qwen3.5-4b,qwen3.5-4b"},
-                    {"INFERENCE_MODELS": "smollm2-135m-instruct", "INFERENCE_CONTEXT": "100000"}):
+                    {"INFERENCE_MODELS": "qwen3-0.6b", "INFERENCE_CONTEXT": "100000"}):
             with self.assertRaises(Invalid, msg=env):
                 container.raw_config(container.settings(env), engine, table.load())
 
