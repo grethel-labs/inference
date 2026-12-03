@@ -2,23 +2,78 @@
 
 ```
 client (OpsTend, any OpenAI client)
-   │ HTTPS, Bearer key                       nftables: only listen.allow_from may connect,
-   ▼                                         and the service user may not connect out
-llama-server (router) ── --models-preset /etc/inference/models.ini
+   │ HTTPS (certificate signed by the installation's own authority), Bearer key
+   ▼
+llama-server (router) ── --models-preset …/models.ini
    │ loopback, one child per loaded model (--models-max)
    ▼
-llama-server (child) ── model file (by SHA-256) [+ draft head] ── GPU (Vulkan/ROCm/CUDA)
+llama-server (child) ── model file (by SHA-256) [+ draft head] ── CPU or GPU (Vulkan; ROCm and CUDA can be named, not tried)
 ```
 
-- **`bin/service`** is the only entry point (the Grethel Labs service contract): it reads
-  the JSON configuration, checks it, and turns it into the preset file, a systemd unit
-  and the fence. Exit codes: 0 done, 1 failed, 2 invalid configuration, 3 not applicable.
-- **Files:** engine releases in `/opt/inference/engine/<build>-<backend>-<arch>-<sha>`,
-  `/opt/inference/current` points at the active one, so an engine update is a new folder
-  and a switch. Models in `/var/lib/inference/models/<sha256>.gguf`. Keys, certificate,
-  presets and fence in `/etc/inference`.
-- **Keys:** `api-keys` holds `name key` lines (0600, root); llama.cpp receives only the
-  keys, through a systemd credential.
+Two ways to run the same thing, from the same code:
+
+| | Host (`bin/service`) | Container (`bin/container`, `inference` in the image) |
+| --- | --- | --- |
+| Engine | downloaded by `apply`, pinned in the configuration | in the image, pinned in `container/engine.json` |
+| Supervised by | systemd | `inference run`, the container's first process |
+| Fence | systemd sandbox, nftables | the runtime's network; see [container.md](container.md) |
+| State | `/etc/inference` | `/data/state` |
+| Models | `/var/lib/inference/models` | `/data/models` |
+| Certificate renewal | `inference-renew.timer`, daily | at start and every 12 hours |
+| Way back | `upgrade` | at start, or the orchestrator with the previous image |
+
+## Code
+
+- `inference/config.py`: the configuration, strictly parsed. The **allowlist** of
+  llama.cpp options is here; nothing else reaches the server.
+- `inference/render.py`: turns a configuration into the preset file, the server's
+  arguments (the same for host and container), the systemd units and the nftables fence.
+- `inference/files.py`: checked, resumable downloads and the engine archive; atomic writes.
+- `inference/certs.py`: the authority and the server certificate (through `openssl`).
+- `inference/keys.py`: one key per client; llama.cpp gets a file with keys only.
+- `inference/backup.py`: keys and certificates as one archive, checked before restore.
+- `inference/manage.py`: the operations of the service contract. `inference/host.py`:
+  what only a host has (packages, user, systemd). `inference/container.py`: settings
+  from the environment and the supervisor.
+- `inference/table.py` and `models/table.json`: the model table (data, checked).
+- `inference/api.py`, `inference/bench.py`: the client used by `health` and `bench`.
+
+`bin/service` is the host entry point (the Grethel Labs service contract). Exit codes:
+0 done, 1 failed, 2 invalid configuration, 3 not applicable.
+
+## Files on a host
+
+Engine releases in `/opt/inference/engine/<build>-<backend>-<arch>-<sha>`;
+`/opt/inference/current` points at the active one, so an engine change is a new folder
+and a switch, and going back is switching again. A copy of this tool in
+`/opt/inference/tool` for the renewal timer. Models in
+`/var/lib/inference/models/<sha256>.gguf`. In `/etc/inference`: `api-keys` (`name key`
+lines, 0600, root; llama.cpp receives only the keys, through a systemd credential),
+`ca.crt`, `ca.key`, `tls.crt`, `tls.key`, `models.ini`, `fence.nft`, and `applied.json`,
+the configuration that last ran healthy.
+
+## The fence on a host
+
+An nftables table of its own: only `listen.allow_from` may connect to the port; the
+service's user may not open connections out; and the model children's loopback ports,
+which have no key, accept connections only from the service's user and root (connections
+from anyone else are reset). The systemd unit adds the usual sandbox (no new privileges,
+no capabilities, read-only system, private temp).
+
+## Decisions
+
 - **Why llama.cpp:** one binary, GGUF models from anywhere, Vulkan for AMD without ROCm,
   tool calling through each model's own chat template, MTP and other speculative
   decoding, prompt caching, and router mode for several models behind one address.
+- **Why the release archive and not llama.cpp's image:** the archive is what the host
+  installer uses and what was tested on real hardware, on the same Debian; one checked
+  download path for both; and the image then holds nothing but Debian packages, Python
+  and that archive.
+- **Why an authority of its own:** a server certificate can then be short-lived and
+  renew itself while clients keep one long-lived trust anchor. No public CA can issue
+  for private addresses, and a self-signed certificate breaks every client at renewal.
+- **Why a Python supervisor in the container:** downloads, keys, certificates and the
+  way back must happen before and around the server; it is the same code as on the host,
+  it forwards signals, and it gives the server a clean environment.
+- **Why no proxy of our own in front:** per-key rights would need one. That is a second
+  server to secure and keep fast; llama.cpp's key check is used as it is.

@@ -1,6 +1,33 @@
 # Changelog
 
-## Unreleased
+Versions follow [docs/releasing.md](docs/releasing.md). While the version is `0.x`, any
+release may change the configuration, the commands or the container's interface.
 
-- First version: llama.cpp router with presets, pinned and checked downloads, TLS,
-  a key per client, an outbound network fence, `bench` and `connect` for OpsTend.
+## 0.1.0 (2026-12-03)
+
+First pre-release.
+
+- **Host installer** (`bin/service`): llama.cpp's server in router mode with model
+  presets, pinned and checked downloads, TLS, a key per client, a systemd sandbox and
+  an nftables fence, `health`, `bench`, and `connect` for OpsTend. Tested on one AMD
+  Strix Halo machine with Vulkan (llama.cpp b12835).
+- **Container image** `ghcr.io/grethel-labs/inference:0.1.0` (CPU) and `:0.1.0-vulkan`,
+  for amd64 and arm64: Debian 13 with llama.cpp v1.0.0 (b12359) from the upstream
+  release archive, checked against its SHA-256. Not root, read-only root filesystem,
+  data below `/data`. Configured by environment or by the host installer's
+  configuration file. Tried in CI on a CPU; no GPU was tried in a container.
+- **Model table** (`models/table.json`): models with repository, revision, size,
+  SHA-256, licence, context and memory need; the container takes ids from it.
+- **`upgrade`**: a changed engine, model or option is downloaded and checked first, then
+  switched to, and the previous configuration is put back if the new one is not healthy.
+  In a container the same happens at start for models and options.
+- **Certificate authority**: each installation has its own; it signs a server
+  certificate that is renewed by itself 60 days before it ends, so clients keep one
+  `ca_pem`. An installation from before keeps its self-signed certificate until that is
+  due; clients then need the new `ca_pem` once.
+- **`backup` and `restore`** of keys and certificates.
+- **Fence**: the model children's loopback ports, which have no key, can now be reached
+  only by the service itself and root.
+- llama.cpp's `/metrics` is on, behind the key.
+- **OpsTend adapter manifests** for both images, checked against OpsTend 0.36.0's schema.
+- Releases: images signed with Sigstore, with a CycloneDX SBOM and build provenance.
