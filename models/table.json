@@ -44,8 +44,8 @@
         "flash-attn": "on",
         "reasoning": "off"
       },
-      "checked": {"download": "2026-12-03", "run": "2026-12-03 in CI, 4 CPU threads, llama.cpp b12359: 8.5 tokens/s written, 53 tokens/s read, tool call and answer correct in 4 s, 3.5 GiB in use after a 9,000-token conversation"},
-      "note": "No quantised KV cache here: on a CPU it halved the speed (4.5 tokens/s written, same run)."
+      "checked": {"download": "2026-12-03", "run": "2026-12-03 in CI, 4 CPU threads, llama.cpp b12359, two runs: 6.8 and 8.5 tokens/s written, 36 and 53 tokens/s read, tool call and answer correct in 4 to 5 s, 3.5 GiB in use after a 9,000-token conversation"},
+      "note": "No quantised KV cache here: the one run with it wrote 4.5 tokens/s and read 25."
     },
     {
       "id": "qwen3.6-35b-a3b",
