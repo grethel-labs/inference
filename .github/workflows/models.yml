@@ -26,7 +26,7 @@ jobs:
       - run: scripts/check_table.py
 
   run:
-    name: ${{ matrix.model }} on a CPU
+    name: ${{ matrix.model }} on a CPU ${{ matrix.without && format('without {0}', matrix.without) || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -35,8 +35,10 @@ jobs:
         include:
           # The measurement reads a prompt of about 9,000 tokens; the small model's
           # window in the table is shorter than that.
-          - {model: qwen3-0.6b, context: "16384"}
-          - {model: qwen3.5-4b, context: ""}
+          - {model: qwen3-0.6b, context: "16384", without: ""}
+          - {model: qwen3.5-4b, context: "", without: ""}
+          - {model: qwen3-0.6b, context: "16384", without: "cache-type-k cache-type-v"}
+          - {model: qwen3.5-4b, context: "", without: "cache-type-k cache-type-v"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,11 +56,24 @@ jobs:
         env:
           MODEL: ${{ matrix.model }}
           CONTEXT: ${{ matrix.context }}
+          WITHOUT: ${{ matrix.without }}
         shell: bash -euo pipefail {0}
         run: |
           nproc; free -m | sed -n 2p
+          how=(-e INFERENCE_MODELS="$MODEL" -e INFERENCE_CONTEXT="$CONTEXT")
+          if [ -n "$WITHOUT" ]; then  # the table's entry as a configuration file, without some options
+            python3 - > "$RUNNER_TEMP/config.json" <<'PY'
+          import json, os
+          from inference import table
+          entry = table.model(table.load()[os.environ["MODEL"]], default=True, context=int(os.environ["CONTEXT"] or 0) or None)
+          for name in os.environ["WITHOUT"].split():
+              entry["options"].pop(name)
+          print(json.dumps({"service": "inference", "models": [entry]}))
+          PY
+            how=(-v "$RUNNER_TEMP/config.json:/config/inference.json:ro")
+          fi
           docker run -d --name api --read-only --tmpfs /tmp:rw,size=64m --cap-drop=ALL \
-            -e INFERENCE_MODELS="$MODEL" -e INFERENCE_CONTEXT="$CONTEXT" -e INFERENCE_START_SECONDS=2400 inference:ci
+            "${how[@]}" -e INFERENCE_START_SECONDS=2400 inference:ci
           for _ in $(seq 2400); do
             [ "$(docker inspect -f '{{.State.Running}}' api)" = true ] || { docker logs --tail 80 api; exit 1; }
             docker exec api inference status --format json 2>/dev/null | grep -q '"result": "running"' && break
