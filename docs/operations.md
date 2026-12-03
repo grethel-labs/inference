@@ -7,8 +7,9 @@ object. Exit codes: 0 done, 1 failed (also: unhealthy, or an upgrade that went b
 
 What was tried where: everything on this page runs in CI on every push, on a CPU with
 small models, on amd64 and arm64 ([scripts/ci-host.sh](../scripts/ci-host.sh),
-[scripts/ci-container.sh](../scripts/ci-container.sh)). On the GPU machine of the README
-only `apply`, `health`, `bench`, `key` and `connect` were used.
+[scripts/ci-container.sh](../scripts/ci-container.sh)); two things only in unit tests:
+`certificate --new-authority` and the move from an older self-signed certificate. On the
+GPU machine of the README only `apply`, `health`, `bench`, `key` and `connect` were used.
 
 ## Changing models and upgrading the engine
 
