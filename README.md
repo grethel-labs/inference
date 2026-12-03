@@ -23,7 +23,7 @@ Not tried at all: ROCm, CUDA, NVIDIA or Intel GPUs.
   `POST /v1/embeddings`, and llama.cpp's Anthropic-compatible `/v1/messages`. The `model`
   field picks the model. llama.cpp's own `GET /metrics?model=ID` (Prometheus format) is
   on, behind the key.
-- **Speed:** flash attention; a quantised KV cache (8-bit), so long windows fit; prompt
+- **Speed:** flash attention; on a GPU a quantised KV cache (8-bit), so long windows fit; prompt
   caching, so the next turn of a conversation reads only what is new; MTP speculative
   decoding where the model ships a draft head; the whole model in GPU memory.
 - **Switching models:** each model is a few lines in the configuration, or an id from the
@@ -50,6 +50,16 @@ host installation):
 
 Gemma was fully in GPU memory and is still slow on this engine and GPU; without its
 draft head it wrote 8.6 tokens/s. Qwen is the default for that reason.
+
+The CPU image in CI, on a GitHub-hosted runner with 4 CPU threads, 3 December 2026
+(llama.cpp b12359), `inference bench`:
+
+| Model | Reads a prompt | Writes | Next turn (9k tokens cached) | Tool call and answer |
+| --- | --- | --- | --- | --- |
+| Qwen3.5 4B, Q4_K_M | 53 tokens/s | 8.5 tokens/s | 17 s | 4.3 s, correct |
+
+With the quantised KV cache the same model read and wrote half as fast on the CPU, so
+its entry in the model table leaves that option out.
 
 ## Run it as a container
 
