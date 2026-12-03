@@ -83,8 +83,8 @@ class RenderTest(unittest.TestCase):
 
     def test_the_service_is_sealed_in(self):
         unit = render.unit(self.config, self.paths)
-        for needed in ("--api-key-file", "--ssl-key-file", "--no-slots", "--no-ui", "NoNewPrivileges=yes",
-                       "ProtectSystem=strict", "CapabilityBoundingSet=\n"):
+        for needed in ("--api-key-file", "--ssl-key-file", "--no-slots", "--no-ui", "--offline",
+                       "NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet=\n"):
             self.assertIn(needed, unit)
         self.assertNotIn("--tools", unit)
         fence = render.fence(self.config, 998)
@@ -197,8 +197,8 @@ class ContractTest(unittest.TestCase):
             self.assertEqual(json.loads(done.stdout)["result"], result)
         self.assertEqual(list(root.iterdir()), [])
 
-    def test_what_does_not_apply_says_so_and_bad_input_exits_2(self):
-        self.assertEqual(self.run_service("backup").returncode, 3)
+    def test_bad_input_exits_2(self):
+        self.assertEqual(self.run_service("no-such-operation").returncode, 2)
         self.assertEqual(self.run_service("validate", path=Path("missing.json")).returncode, 2)
         bad = Path(tempfile.mkdtemp()) / "c.json"
         bad.write_text(json.dumps(changed(lambda c: c.update(service="other"))))

@@ -19,7 +19,7 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 # Options a configuration may pass to llama-server. Everything about where it listens,
 # who may use it, where files come from and what it may reach is set by this service;
 # llama-server's built-in agent tools and file access are never turned on.
-TUNING = {
+TUNING: dict[str, type] = {
     "ctx-size": int,
     "n-gpu-layers": int,
     "flash-attn": str,
@@ -106,9 +106,14 @@ class Config:
     models_max: int
     defaults: dict[str, Any]
     models: list[Model]
+    source: dict[str, Any] = field(default_factory=dict, compare=False)  # as it was given
+
+    def canonical(self) -> str:
+        """The configuration as text that is the same for the same content."""
+        return json.dumps(self.source, sort_keys=True, separators=(",", ":"))
 
 
-def _exactly(value: Any, what: str, required: set[str], optional: set[str] = frozenset()) -> dict:
+def _exactly(value: Any, what: str, required: set[str], optional: frozenset[str] | set[str] = frozenset()) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise Invalid(f"{what} must be an object")
     keys = set(value)
@@ -139,7 +144,7 @@ def options(value: Any, what: str) -> dict[str, Any]:
             raise Invalid(f"{what}: {name!r} is not a tuning option this service passes on")
         if type(given) is not kind:
             raise Invalid(f"{what}: {name!r} must be a {kind.__name__}")
-        if kind is str and not VALUE.fullmatch(given):
+        if isinstance(given, str) and not VALUE.fullmatch(given):
             raise Invalid(f"{what}: {name!r} has an unexpected value")
     return dict(value)
 
@@ -173,7 +178,9 @@ def parse(raw: Any) -> Config:
     if not isinstance(listen["port"], int) or not 1024 <= listen["port"] <= 65535:
         raise Invalid("listen.port must be between 1024 and 65535")
     names = listen["names"]
-    if not names or not all(isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9.:-]{1,253}", n) for n in names):
+    if not isinstance(names, list) or not names or not all(
+        isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9.:-]{1,253}", n) for n in names
+    ):
         raise Invalid("listen.names: the names and addresses clients use, for the certificate")
     if not allow:
         raise Invalid("listen.allow_from: name the networks that may connect")
@@ -219,6 +226,7 @@ def parse(raw: Any) -> Config:
         models_max=models_max,
         defaults=options(top.get("defaults", {}), "defaults"),
         models=models,
+        source=json.loads(json.dumps(raw)),
     )
 
 

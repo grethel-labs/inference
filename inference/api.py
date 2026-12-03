@@ -11,23 +11,35 @@ from typing import Any
 
 
 class Api:
-    def __init__(self, port: int, cert: Path, key: str, host: str = "127.0.0.1") -> None:
-        self.base = f"https://{host}:{port}"
-        self.context = ssl.create_default_context(cafile=str(cert))
+    def __init__(self, port: int, trust: Path, key: str, host: str = "127.0.0.1", pinned: bool = False) -> None:
+        """`trust` is the authority (or the one certificate) the server must show.
+        `pinned`: a certificate somebody else provided need not name this address; then
+        exactly that certificate is accepted and nothing else.
+        """
+        shown = f"[{host}]" if ":" in host else host
+        self.base = f"https://{shown}:{port}"
+        self.context = ssl.create_default_context(cafile=str(trust))
+        self.context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        if pinned:
+            self.context.check_hostname = False
         self.key = key
+        # Never through a proxy: this is the machine's own server.
+        self.opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=self.context)
+        )
 
-    def request(self, path: str, body: Any = None, timeout: float = 600) -> Any:
+    def raw(self, path: str, body: Any = None, timeout: float = 600, key: str | None = None) -> bytes:
         request = urllib.request.Request(  # noqa: S310 - always https, see base
             self.base + path,
             data=json.dumps(body).encode() if body is not None else None,
             headers={
-                "authorization": f"Bearer {self.key}",
+                "authorization": f"Bearer {self.key if key is None else key}",
                 "content-type": "application/json",
             },
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout, context=self.context) as answer:  # noqa: S310
-                return json.loads(answer.read())
+            with self.opener.open(request, timeout=timeout) as answer:
+                return bytes(answer.read())
         except urllib.error.HTTPError as exc:
             try:
                 reason = json.loads(exc.read()).get("error", {}).get("message", "")
@@ -35,9 +47,12 @@ class Api:
                 reason = ""
             raise RuntimeError(f"the API answered {exc.code} to {path}: {reason or exc.reason}") from exc
 
+    def request(self, path: str, body: Any = None, timeout: float = 600) -> Any:
+        return json.loads(self.raw(path, body, timeout))
+
     def healthy(self) -> bool:
         try:
-            return self.request("/health", timeout=5).get("status") == "ok"
+            return bool(self.request("/health", timeout=5).get("status") == "ok")
         except (OSError, ValueError, RuntimeError, urllib.error.URLError):
             return False
 
@@ -45,4 +60,5 @@ class Api:
         return list(self.request("/models", timeout=30).get("data", []))
 
     def chat(self, model: str, messages: list[dict[str, Any]], **more: Any) -> dict[str, Any]:
-        return self.request("/v1/chat/completions", {"model": model, "messages": messages, **more})
+        found: dict[str, Any] = self.request("/v1/chat/completions", {"model": model, "messages": messages, **more})
+        return found

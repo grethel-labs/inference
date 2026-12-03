@@ -8,29 +8,66 @@ import ipaddress
 from pathlib import Path
 from typing import Any
 
+from inference.certs import Store
 from inference.config import Config
 
 USER = "inference"
-PORTS_INTERNAL = "127.0.0.0/8"
+MARK = "0x696e66"  # connections the service itself opened on loopback
 
 
 class Paths:
+    """Where things are on a host that `bin/service` installs to."""
+
+    container = False
+
     def __init__(self, root: Path = Path("/")) -> None:
         self.engines = root / "opt/inference/engine"
         self.current = root / "opt/inference/current"
+        self.tool = root / "opt/inference/tool"  # a copy of this program, for the renewal timer
         self.models = root / "var/lib/inference/models"
         self.etc = root / "etc/inference"
         self.presets = self.etc / "models.ini"
         self.keys = self.etc / "api-keys"  # one key per line, with its name before it
-        self.cert = self.etc / "tls.crt"
-        self.key = self.etc / "tls.key"
+        self.tls = Store(self.etc)
+        self.cert = self.tls.cert
+        self.key = self.tls.key
         self.fence = self.etc / "fence.nft"
+        self.applied = self.etc / "applied.json"  # the configuration that last ran healthy
         self.unit = root / "etc/systemd/system/inference.service"
         self.fence_unit = root / "etc/systemd/system/inference-fence.service"
-        self.state = root / "var/lib/inference/state.json"
+        self.renew_unit = root / "etc/systemd/system/inference-renew.service"
+        self.renew_timer = root / "etc/systemd/system/inference-renew.timer"
+        self.cache = root / "var/cache/inference"
 
     def model_file(self, sha256: str) -> Path:
         return self.models / f"{sha256}.gguf"
+
+
+class ContainerPaths(Paths):
+    """Where things are in the image: the engine in the image, everything that must
+    last in the data volume, everything else in memory.
+    """
+
+    container = True
+
+    def __init__(self, data: Path, engine: Path, run: Path) -> None:
+        super().__init__(Path("/nonexistent"))
+        self.engines = engine
+        self.current = engine / "current"
+        self.engine_info = engine / "engine.json"
+        self.models = data / "models"
+        self.etc = data / "state"  # keys, authority, certificate, last good configuration
+        self.keys = self.etc / "api-keys"
+        self.tls = Store(self.etc)
+        self.cert = self.tls.cert
+        self.key = self.tls.key
+        self.applied = self.etc / "applied.json"
+        self.status = self.etc / "status.json"
+        self.run = run
+        self.presets = run / "models.ini"
+        self.pid = run / "supervisor.pid"
+        self.given = Store(run / "given")  # a certificate somebody else provides
+        self.cache = self.models / ".cache"
 
 
 def _value(value: Any) -> str:
@@ -64,28 +101,36 @@ def presets(config: Config, paths: Paths) -> str:
     return "\n".join(lines) + "\n"
 
 
+def server_args(config: Config, presets_file: Path, cert: str, key: str, keys: str) -> list[str]:
+    """Every argument llama-server gets, on a host and in a container. Nothing here comes
+    from a request or from a model; tuning reaches the server through the presets only.
+    """
+    return [
+        "--models-preset", str(presets_file),
+        "--models-max", str(config.models_max),
+        "--host", config.host,
+        "--port", str(config.port),
+        "--ssl-cert-file", cert,
+        "--ssl-key-file", key,
+        "--api-key-file", keys,
+        "--metrics",  # llama.cpp's own /metrics, behind the API key
+        "--no-slots",  # would show other people's prompts
+        "--no-ui",
+        "--offline",  # llama.cpp's own switch against downloads; the network fence is the other
+    ]  # fmt: skip
+
+
 def unit(config: Config, paths: Paths, groups: list[str] | None = None) -> str:
-    server = paths.current / "llama-server"
     command = " ".join(
         [
-            str(server),
-            "--models-preset",
-            str(paths.presets),
-            "--models-max",
-            str(config.models_max),
-            "--host",
-            config.host,
-            "--port",
-            str(config.port),
-            "--ssl-cert-file",
-            "${CREDENTIALS_DIRECTORY}/cert",
-            "--ssl-key-file",
-            "${CREDENTIALS_DIRECTORY}/tlskey",
-            "--api-key-file",
-            "${CREDENTIALS_DIRECTORY}/keys",
-            "--metrics",
-            "--no-slots",  # would show other people's prompts
-            "--no-ui",
+            str(paths.current / "llama-server"),
+            *server_args(
+                config,
+                paths.presets,
+                "${CREDENTIALS_DIRECTORY}/cert",
+                "${CREDENTIALS_DIRECTORY}/tlskey",
+                "${CREDENTIALS_DIRECTORY}/keys",
+            ),
         ]
     )
     return f"""[Unit]
@@ -130,6 +175,11 @@ WantedBy=multi-user.target
 def fence(config: Config, uid: int) -> str:
     """The server answers; it never connects out. Neither a request nor a model can make
     it fetch anything: llama.cpp can otherwise download models on request.
+
+    In router mode every loaded model is a child process that listens on loopback
+    without a key. Only the service itself (the router) and root may talk to them:
+    connections the service opens on loopback are marked, and a listener of the service
+    other than the API port answers only marked connections.
     """
     v4 = [n for n in config.allow_from if ipaddress.ip_network(n).version == 4]
     v6 = [n for n in config.allow_from if ipaddress.ip_network(n).version == 6]
@@ -152,6 +202,8 @@ table inet inference {{
   }}
   chain output {{
     type filter hook output priority -10; policy accept;
+    oifname "lo" meta skuid {{ 0, {uid} }} tcp flags & (syn | ack) == syn ct mark set {MARK}
+    oifname "lo" meta skuid {uid} tcp sport != {config.port} tcp flags & (syn | ack) == (syn | ack) ct mark != {MARK} counter reject with tcp reset
     meta skuid != {uid} accept
     oifname "lo" accept
     ct state established,related accept
@@ -174,4 +226,32 @@ ExecStop=/usr/sbin/nft delete table inet inference
 
 [Install]
 WantedBy=multi-user.target
+"""
+
+
+def renew_unit(paths: Paths) -> str:
+    """Runs the installed copy of this program against the configuration that last ran
+    healthy; it renews the server certificate when it is close to its end.
+    """
+    return f"""[Unit]
+Description=Renew the certificate of the model API when it is due
+After=inference.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 {paths.tool}/bin/service certificate --renew-if-due --config {paths.applied} --format json
+"""
+
+
+def renew_timer() -> str:
+    return """[Unit]
+Description=Daily check of the model API's certificate
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
 """

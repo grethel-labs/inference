@@ -4,17 +4,20 @@
 validate   check the configuration (changes nothing, connects nowhere)
 plan       say what apply would download and change (reads this machine only)
 apply      install or update the engine, the models and the service (root)
-status     what runs and which models are loaded
-health     the API answers and the default model calls a tool correctly
+upgrade    apply a changed configuration and go back if it is not healthy; --prune (root)
+status     what runs, the certificate, and which models are loaded
+health     the API answers, the default model answers and calls a tool if it should
 bench      measure speed and tool calling of every model (or --model ID)
 models     list models; --load ID or --unload ID
 key        add, list or revoke API keys: --add NAME, --revoke NAME, --list
-connect    what a client such as OpsTend needs: address, certificate, a key, models
+connect    what a client such as OpsTend needs: address, authority, a key, models
+certificate  show it; --renew, --renew-if-due (the daily timer), --new-authority (root)
+backup     keys and certificates to --to FILE (root); models are not part of it
+restore    keys and certificates from --from FILE (root)
 destroy    stop and remove the service; models stay unless --purge (root)
 
-`backup` and `restore` do nothing: models are downloaded again from their checked
-sources. Invalid configuration: exit code 2. Unknown or not applicable: 3.
-Failure: 1. Configuration content and keys are never logged.
+Invalid configuration: exit code 2. Failure, an unhealthy service, or an upgrade that
+went back: 1. Configuration content and keys are never logged.
 """
 
 import argparse
@@ -30,15 +33,12 @@ sys.path.insert(0, str(ROOT))
 from inference import manage  # noqa: E402
 from inference.config import Invalid, load  # noqa: E402
 
-OPERATIONS = (
-    "validate", "plan", "apply", "status", "health", "bench", "models", "key", "connect",
-    "backup", "restore", "upgrade", "destroy",
-)  # fmt: skip
+ROOT_ONLY = ("apply", "upgrade", "destroy", "key", "connect", "certificate", "backup", "restore")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("operation", choices=OPERATIONS)
+    parser.add_argument("operation", choices=tuple(manage.OPERATIONS))
     parser.add_argument("--config", required=True)
     parser.add_argument("--format", choices=("human", "json"), default="human")
     parser.add_argument("--root", default="/", help="install below this folder (for tests)")
@@ -50,21 +50,22 @@ def main() -> int:
     parser.add_argument("--list", action="store_true", help="key: names of the clients")
     parser.add_argument("--client", default="opstend", help="connect: whose key to show")
     parser.add_argument("--purge", action="store_true", help="destroy: delete models and keys too")
+    parser.add_argument("--prune", action="store_true", help="upgrade: delete engines and models no longer named")
+    parser.add_argument("--renew", action="store_true", help="certificate: a new server certificate now")
+    parser.add_argument("--renew-if-due", action="store_true", help="certificate: renew when close to its end")
+    parser.add_argument("--new-authority", action="store_true", help="certificate: replace the authority")
+    parser.add_argument("--to", help="backup: the file to write, or -")
+    parser.add_argument("--from", dest="source", help="restore: the file to read, or -")
     args = parser.parse_args()
     result: dict = {"operation": args.operation, "service": "inference"}
     code = 0
     try:
         config = load(args.config)
-        if args.operation in ("apply", "destroy", "key", "connect") and args.root == "/" and os.geteuid() != 0:
+        if args.operation in ROOT_ONLY and args.root == "/" and os.geteuid() != 0:
             raise PermissionError(f"{args.operation} needs root")
-        found = manage.OPERATIONS.get(args.operation)
-        if found is None:
-            result.update(result="not_applicable" if args.operation != "upgrade" else "use_apply")
-            code = 3
-        else:
-            result.update(found(config, args))
-            if result.get("result") == "unhealthy":
-                code = 1
+        result.update(manage.OPERATIONS[args.operation](config, args))
+        if result.get("result") in ("unhealthy", "rolled_back"):
+            code = 1
     except (Invalid, json.JSONDecodeError, UnicodeError) as exc:
         result.update(result="invalid_config", error=str(exc))
         code = 2
@@ -75,9 +76,12 @@ def main() -> int:
         detail = getattr(exc, "stderr", "") or ""
         result.update(result="failed", error=f"{exc} {detail.strip()[:300]}".strip())
         code = 1
+    # A backup written to standard output must be the only thing there.
+    out = sys.stderr if args.operation == "backup" and args.to == "-" else sys.stdout
     if args.format == "json":
-        print(json.dumps(result, sort_keys=True))
+        print(json.dumps(result, sort_keys=True), file=out)
     else:
+        sys.stdout = out
         manage.show(result)
     return code
 
