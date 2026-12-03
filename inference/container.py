@@ -244,6 +244,7 @@ class Supervisor:
         self.paths = paths_from(env)
         self.child: subprocess.Popen[bytes] | None = None
         self.wanted: str | None = None  # a signal asked for "stop" or "reload"
+        self.reloads = 0
         self.serving = False
 
     # -- preparing ---------------------------------------------------------------
@@ -424,6 +425,9 @@ class Supervisor:
                     files.say("restarting llama-server: " + (", ".join(renewed) or "keys or certificate changed"))
                     self.stop()
                     self.start(given, running)
+                if reload:  # tell the command that asked
+                    self.reloads += 1
+                    files.write(self.paths.reloads, str(self.reloads), 0o644)
             time.sleep(1)
 
 

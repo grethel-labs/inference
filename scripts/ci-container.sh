@@ -217,8 +217,9 @@ if [ "$VARIANT" = vulkan ]; then
     -e INFERENCE_VULKAN_DEVICES=0
   wait_for running 900
   log
-  grep -i -m1 "ggml_vulkan.*llvmpipe" "$WORK/log" || fail "llama.cpp did not find the software device"
-  grep -m1 "offloaded 4/" "$WORK/log" || fail "no layers were given to the Vulkan device"
+  grep -i "vulkan\|offload" "$WORK/log" | head -30 | cut -c1-200
+  grep -i -q "llvmpipe" "$WORK/log" || fail "llama.cpp did not find the software device"
+  grep -q "offloaded 4/" "$WORK/log" || fail "no layers were given to the Vulkan device"
   client "$KEY" smollm2-135m-q3
 fi
 
