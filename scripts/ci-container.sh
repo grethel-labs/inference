@@ -99,7 +99,7 @@ SQUID
   -v "$WORK/squid.conf:/etc/squid/squid.conf:ro" "$SQUID" >/dev/null
 "$RUNTIME" network connect --alias egress $P-sealed $P-egress
 for _ in $(seq 30); do
-  "$RUNTIME" exec $P-egress sh -c 'exec 3<>/dev/tcp/127.0.0.1/3128' 2>/dev/null && break
+  "$RUNTIME" exec $P-egress bash -c 'exec 3<>/dev/tcp/127.0.0.1/3128' 2>/dev/null && break
   sleep 1
 done
 [ "$("$RUNTIME" inspect -f '{{.State.Running}}' $P-egress)" = true ] || fail "the proxy does not run"
