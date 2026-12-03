@@ -60,7 +60,8 @@ jobs:
             BACKEND=${{ matrix.variant }}
             VERSION=${{ steps.version.outputs.version }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          provenance: mode=max
+          # Provenance and SBOM are made and attested in the publish job.
+          provenance: false
           sbom: false
       - id: digest
         env:
