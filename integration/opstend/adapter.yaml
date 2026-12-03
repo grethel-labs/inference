@@ -1,0 +1,68 @@
+# yaml-language-server: $schema=./adapter.schema.json
+# OpsTend adapter for the inference service, CPU image. See README.md beside this file.
+id: inference
+name: Inference
+version: "0.1.0"
+description: Language models on your own hardware behind an OpenAI-compatible API (llama.cpp). Runs on the CPU.
+category: ai
+homepage: https://github.com/grethel-labs/inference
+provides: [ai-model]
+services:
+  - name: api
+    image: ghcr.io/grethel-labs/inference:0.1.0
+    ports: [{container: 9444, exposure: lan}]
+    volumes:
+      - {name: models, path: /data/models, backup: false}
+      - {name: state, path: /data/state, backup: true}
+    env:
+      - {name: INFERENCE_CLIENT, value: opstend}
+      # OpsTend tries a change on a copy and goes back itself; a start that is not
+      # healthy must therefore fail instead of quietly running the previous model.
+      - {name: INFERENCE_GO_BACK, value: "0"}
+      - {name: INFERENCE_PRUNE, value: "1"}
+    health: {kind: tcp, port: 9444}
+    cpus: 4
+    memory_mb: 6144
+    read_only: true
+settings:
+  - name: model
+    label: Model
+    type: select
+    options: [qwen3.5-4b, smollm2-135m-instruct]
+    default: qwen3.5-4b
+    required: true
+    env: INFERENCE_MODELS
+    help: From the service's model table. It is downloaded at the first start and checked against its SHA-256.
+  - name: names
+    label: Address or name clients use
+    type: string
+    required: true
+    env: INFERENCE_NAMES
+    help: Goes into the TLS certificate, e.g. the host's address. Several are separated by commas.
+  - name: context
+    label: Context window in tokens
+    type: number
+    env: INFERENCE_CONTEXT
+    help: Leave empty for the model's value in the table. A larger window needs more memory.
+  - name: api_key
+    label: API key for OpsTend
+    type: secret
+    generate: true
+    env: INFERENCE_API_KEY
+resources: {cpus: 4, memory_mb: 6144, storage_gb: 10}
+network:
+  egress: allowlist
+  egress_hosts: [huggingface.co, "*.hf.co"]
+tests:
+  - {name: The API port accepts connections, service: api, port: 9444, path: tcp}
+actions:
+  - id: connection
+    label: Show the connection data
+    help: Address, certificate authority and model names, as JSON. The key is the secret OpsTend made.
+    service: api
+    command: [inference, connect, --format, json]
+update: patch
+architectures: [amd64, arm64]
+notes:
+  - The first start downloads the model before the port opens; qwen3.5-4b is 2.7 GB.
+  - Clients must trust the service's certificate authority; the action "Show the connection data" prints it.
