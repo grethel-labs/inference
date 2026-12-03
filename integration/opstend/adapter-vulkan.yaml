@@ -9,7 +9,7 @@ homepage: https://github.com/grethel-labs/inference
 provides: [ai-model]
 services:
   - name: api
-    image: ghcr.io/grethel-labs/inference:0.1.0-vulkan
+    image: ghcr.io/grethel-labs/inference:0.1.0-vulkan@sha256:d619663a9d963cc58f71a2d2d02f671ede99ef143e3e880ea3c1bf07c7d32e2b
     ports: [{container: 9444, exposure: lan}]
     volumes:
       - {name: models, path: /data/models, backup: false}
