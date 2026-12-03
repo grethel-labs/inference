@@ -1,0 +1,12 @@
+{
+  "name": "llama.cpp",
+  "build": "b12359",
+  "release": "v1.0.0",
+  "published": "2026-11-13",
+  "archives": {
+    "cpu-x64": "0bc1f091e8916102b6d8f2cf944233a620e90a0f856c72d0ce41150c65c2e72e",
+    "cpu-arm64": "dc7aa17a67884619b7223870aca9fd6addbc01717713b04a714add1c31137359",
+    "vulkan-x64": "19b60f00395a3f4954e46a5037695bc1d843404fc9d3124f82a612ecd8fbe9f0",
+    "vulkan-arm64": "3f8ae812a58ac92e5a596ca9fbc988f52854d147c5a7fe1264dddc90c1d085b4"
+  }
+}

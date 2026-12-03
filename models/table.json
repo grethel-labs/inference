@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "models": [
+    {
+      "id": "smollm2-135m-instruct",
+      "name": "SmolLM2 135M Instruct, Q4_K_M",
+      "purpose": "test",
+      "repository": "bartowski/SmolLM2-135M-Instruct-GGUF",
+      "revision": "09816acd5d99df7be770d85ea30822623dab342c",
+      "file": "SmolLM2-135M-Instruct-Q4_K_M.gguf",
+      "size": 105454432,
+      "sha256": "2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d",
+      "license": "apache-2.0",
+      "context": 4096,
+      "context_max": 8192,
+      "needs": {"memory_mb": 512, "gpu": false},
+      "tools": false,
+      "options": {"parallel": 1},
+      "checked": {"download": "2026-12-03", "run": "CI on a CPU, llama.cpp b12359: answers; a tool call only when the request forces one"},
+      "note": "For trying an installation: small and quick, not useful for work."
+    },
+    {
+      "id": "qwen3.5-4b",
+      "name": "Qwen3.5 4B, Q4_K_M",
+      "purpose": "chat",
+      "repository": "unsloth/Qwen3.5-4B-GGUF",
+      "revision": "e87f176479d0855a907a41277aca2f8ee7a09523",
+      "file": "Qwen3.5-4B-Q4_K_M.gguf",
+      "size": 2740937888,
+      "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+      "license": "apache-2.0",
+      "context": 32768,
+      "context_max": 262144,
+      "needs": {"memory_mb": 6144, "gpu": false},
+      "tools": true,
+      "options": {
+        "parallel": 1,
+        "flash-attn": "on",
+        "cache-type-k": "q8_0",
+        "cache-type-v": "q8_0",
+        "reasoning": "off"
+      },
+      "checked": {"download": "2026-12-03", "run": "not yet"}
+    },
+    {
+      "id": "qwen3.6-35b-a3b",
+      "name": "Qwen3.6 35B-A3B, UD-Q4_K_XL, with its MTP draft head",
+      "purpose": "chat",
+      "repository": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+      "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+      "file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+      "size": 22853663008,
+      "sha256": "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1",
+      "license": "apache-2.0",
+      "context": 262144,
+      "context_max": 262144,
+      "needs": {"memory_mb": 28672, "gpu": true},
+      "tools": true,
+      "options": {
+        "parallel": 1,
+        "n-gpu-layers": 999,
+        "flash-attn": "on",
+        "cache-type-k": "q8_0",
+        "cache-type-v": "q8_0",
+        "batch-size": 4096,
+        "ubatch-size": 2048,
+        "spec-type": "draft-mtp",
+        "spec-draft-n-max": 2,
+        "reasoning": "off"
+      },
+      "checked": {"download": "2026-12-03", "run": "one machine, Radeon 8060S (Vulkan), llama.cpp b12835, host installation: 91 tokens/s, tool call correct"}
+    }
+  ]
+}

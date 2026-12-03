@@ -1,0 +1,519 @@
+"""The service in a container: no systemd, no apt, no nftables. The engine is part of
+the image; models, keys and certificates live in the data volume; this program is
+process 1, prepares everything and keeps llama-server running under the same fixed
+arguments as on a host.
+
+What the nftables fence does on a host is the container runtime's job here: this
+program can only keep llama-server from being told to use a proxy and pass llama.cpp's
+own offline switch.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from inference import certs, files, keys, manage, render, table
+from inference.api import Api
+from inference.config import ARCHES, BACKENDS, SHA256, Config, Engine, Invalid, parse
+from inference.render import ContainerPaths
+
+PORT = 9444
+CLIENT = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
+HOSTNAME = re.compile(r"[A-Za-z0-9.:-]{1,253}")
+PINS = Path(__file__).resolve().parents[1] / "container" / "engine.json"
+RENEW_CHECK_SECONDS = 12 * 3600
+STOP_SECONDS = 30
+
+
+def paths_from(env: dict[str, str]) -> ContainerPaths:
+    return ContainerPaths(
+        data=Path(env.get("INFERENCE_DATA", "/data")),
+        engine=Path(env.get("INFERENCE_ENGINE", "/opt/inference")),
+        run=Path(env.get("INFERENCE_RUN", "/tmp/inference")),  # noqa: S108 - a tmpfs of the container
+    )
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Everything the environment says, checked before anything happens."""
+
+    config_file: Path | None
+    models: list[str]
+    context: int | None
+    names: list[str]
+    host: str
+    port: int
+    models_max: int
+    threads: int | None
+    vulkan_devices: str
+    client: str
+    api_key: str | None
+    tls_cert: str | None
+    tls_key: str | None
+    prune: bool
+    go_back: bool
+    start_seconds: int
+
+
+def _number(env: dict[str, str], name: str, default: int | None, low: int, high: int) -> int | None:
+    given = env.get(name, "")
+    if given == "":
+        return default
+    if not given.isdigit() or not low <= int(given) <= high:
+        raise Invalid(f"{name} must be a number from {low} to {high}")
+    return int(given)
+
+
+def _secret(env: dict[str, str], name: str) -> str | None:
+    """A value given directly or as a mounted file (`NAME_FILE`)."""
+    if env.get(name):
+        return env[name]
+    if env.get(name + "_FILE"):
+        try:
+            return Path(env[name + "_FILE"]).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise Invalid(f"{name}_FILE cannot be read: {exc.strerror}") from exc
+    return None
+
+
+def _list(env: dict[str, str], name: str) -> list[str]:
+    return [part.strip() for part in env.get(name, "").split(",") if part.strip()]
+
+
+def settings(env: dict[str, str]) -> Settings:
+    given = env.get("INFERENCE_CONFIG", "")
+    config_file = Path(given) if given else None
+    if config_file is None and Path("/config/inference.json").is_file():
+        config_file = Path("/config/inference.json")
+    names = _list(env, "INFERENCE_NAMES")
+    if not all(HOSTNAME.fullmatch(n) for n in names):
+        raise Invalid("INFERENCE_NAMES: names and addresses clients use, separated by commas")
+    client = env.get("INFERENCE_CLIENT", "client")
+    if not CLIENT.fullmatch(client) or client == keys.OWN:
+        raise Invalid("INFERENCE_CLIENT: a client name has small letters, digits, '.', '_' or '-'")
+    api_key = _secret(env, "INFERENCE_API_KEY")
+    if api_key is not None and not keys.GIVEN.fullmatch(api_key):
+        raise Invalid("INFERENCE_API_KEY: 32 to 256 letters, digits or . _ ~ + / = -")
+    cert, key = _secret(env, "INFERENCE_TLS_CERT"), _secret(env, "INFERENCE_TLS_KEY")
+    if (cert is None) != (key is None):
+        raise Invalid("INFERENCE_TLS_CERT and INFERENCE_TLS_KEY come together")
+    if cert is not None and "BEGIN CERTIFICATE" not in cert:
+        raise Invalid("INFERENCE_TLS_CERT must be a PEM certificate")
+    devices = env.get("INFERENCE_VULKAN_DEVICES", "")
+    if devices and not re.fullmatch(r"[0-9](,[0-9])*", devices):
+        raise Invalid("INFERENCE_VULKAN_DEVICES: device numbers separated by commas, e.g. 0")
+    for switch in ("INFERENCE_PRUNE", "INFERENCE_GO_BACK"):
+        if env.get(switch, "0") not in ("0", "1"):
+            raise Invalid(f"{switch} is 0 or 1")
+    port = _number(env, "INFERENCE_PORT", PORT, 1024, 65535)
+    start = _number(env, "INFERENCE_START_SECONDS", 1800, 30, 86400)
+    models_max = _number(env, "INFERENCE_MODELS_MAX", 1, 1, 16)
+    assert port is not None and start is not None and models_max is not None  # noqa: S101 - defaults given
+    return Settings(
+        config_file=config_file,
+        models=_list(env, "INFERENCE_MODELS"),
+        context=_number(env, "INFERENCE_CONTEXT", None, 1024, 4_194_304),
+        names=names,
+        host=env.get("INFERENCE_HOST", "0.0.0.0"),  # noqa: S104 - inside a container's own network
+        port=port,
+        models_max=models_max,
+        threads=_number(env, "INFERENCE_THREADS", None, 1, 1024),
+        vulkan_devices=devices,
+        client=client,
+        api_key=api_key,
+        tls_cert=cert,
+        tls_key=key,
+        prune=env.get("INFERENCE_PRUNE", "0") == "1",
+        go_back=env.get("INFERENCE_GO_BACK", "1") == "1",
+        start_seconds=start,
+    )
+
+
+def engine_of(paths: ContainerPaths) -> dict[str, str]:
+    """Which engine this image carries; written when the image was built."""
+    try:
+        found = json.loads(paths.engine_info.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"this image has no engine: {paths.engine_info}") from exc
+    return {k: str(found[k]) for k in ("name", "build", "backend", "arch", "sha256")}
+
+
+def raw_config(given: Settings, engine: dict[str, str], models: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The configuration, in the same form as on a host. From the mounted file if there
+    is one, otherwise from the model table and the environment. The engine is always
+    the image's, and `listen.allow_from` is not enforced here (the runtime decides who
+    can reach the container).
+    """
+    names = given.names or ["localhost"]
+    if given.config_file is not None:
+        raw = json.loads(given.config_file.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise Invalid("the configuration must be an object")
+        raw = dict(raw)
+        listen = dict(raw.get("listen") or {}) if isinstance(raw.get("listen", {}), dict) else raw["listen"]
+        if isinstance(listen, dict):
+            listen.setdefault("host", given.host)
+            listen.setdefault("port", given.port)
+            listen.setdefault("names", names)
+            listen.setdefault("allow_from", ["0.0.0.0/0", "::/0"])
+            if given.names:
+                listen["names"] = given.names
+        raw["listen"] = listen
+        raw.setdefault("environment", "container")
+        raw["engine"] = engine
+        return raw
+    if not given.models:
+        raise Invalid("name the models: INFERENCE_MODELS (ids of the model table) or a configuration file")
+    unknown = [m for m in given.models if m not in models]
+    if unknown:
+        raise Invalid(f"{unknown[0]!r} is not in the model table; it has: {', '.join(sorted(models))}")
+    if len(set(given.models)) != len(given.models):
+        raise Invalid("INFERENCE_MODELS names a model twice")
+    return {
+        "service": "inference",
+        "environment": "container",
+        "engine": engine,
+        "listen": {
+            "host": given.host,
+            "port": given.port,
+            "names": names,
+            "allow_from": ["0.0.0.0/0", "::/0"],
+        },
+        "models_max": given.models_max,
+        "defaults": {} if given.threads is None else {"threads": given.threads},
+        "models": [
+            table.model(models[name], default=(i == 0), context=given.context)
+            for i, name in enumerate(given.models)
+        ],
+    }
+
+
+def load(env: dict[str, str], paths: ContainerPaths) -> tuple[Settings, Config]:
+    given = settings(env)
+    return given, parse(raw_config(given, engine_of(paths), table.load()))
+
+
+def names_of(config: Config) -> list[str]:
+    own = [] if config.host in ("0.0.0.0", "::") else [config.host]  # noqa: S104
+    return [*config.names, *own, socket.gethostname(), "localhost", "127.0.0.1"]
+
+
+def gpu_visible(dev: Path = Path("/dev/dri")) -> bool:
+    return any(dev.glob("renderD*"))
+
+
+def server_env(paths: ContainerPaths, given: Settings) -> dict[str, str]:
+    """What llama-server sees of the environment: nothing it was not meant to see.
+    llama.cpp reads options from `LLAMA_ARG_*` variables and proxies from the usual
+    ones; neither reaches it. Downloads are this program's job, not the server's.
+    """
+    env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(paths.run),
+        "LD_LIBRARY_PATH": str(paths.current),
+        "XDG_CACHE_HOME": str(paths.cache),
+        "LLAMA_CACHE": str(paths.run / "llama-cache"),
+    }
+    if given.vulkan_devices:
+        env["GGML_VK_VISIBLE_DEVICES"] = given.vulkan_devices
+    return env
+
+
+def _content(config: Config) -> str:
+    """The configuration without the engine: the engine belongs to the image."""
+    return json.dumps({k: v for k, v in config.source.items() if k != "engine"}, sort_keys=True)
+
+
+class Unhealthy(RuntimeError):
+    pass
+
+
+class Supervisor:
+    def __init__(self, env: dict[str, str]) -> None:
+        self.env = env
+        self.paths = paths_from(env)
+        self.child: subprocess.Popen[bytes] | None = None
+        self.wanted: str | None = None  # a signal asked for "stop" or "reload"
+        self.serving = False
+
+    # -- preparing ---------------------------------------------------------------
+
+    def prepare(self, given: Settings, config: Config) -> None:
+        """Downloads, keys, certificate and presets for `config`."""
+        paths = self.paths
+        for folder in (paths.models, paths.etc, paths.run, paths.cache, paths.run / "llama-cache"):
+            folder.mkdir(parents=True, exist_ok=True)
+        paths.etc.chmod(0o700)
+        for model in config.models:
+            for file in model.files():
+                files.fetch(file, paths.model_file(file.sha256))
+        if keys.OWN not in keys.read(paths.keys):
+            keys.add(paths.keys, keys.OWN)
+        if given.api_key is not None and keys.put(paths.keys, given.client, given.api_key):
+            files.say(f"the key of client {given.client} was set from the environment")
+        if given.tls_cert is not None and given.tls_key is not None:
+            paths.given.folder.mkdir(parents=True, exist_ok=True)
+            files.write(paths.given.cert, given.tls_cert.strip() + "\n", 0o644)
+            files.write(paths.given.key, given.tls_key.strip() + "\n", 0o600)
+            left = certs.days_left(paths.given.cert)
+            files.say(f"using the certificate that was provided ({left} days left)")
+        else:
+            changed = certs.ensure(paths.tls, names_of(config))
+            if changed:
+                files.say(f"new {' and '.join(changed)} for {certs.san(names_of(config))}")
+        files.write(paths.presets, render.presets(config, paths))
+
+    def tls(self) -> certs.Store:
+        return self.paths.given if self.paths.given.cert.exists() else self.paths.tls
+
+    def api(self, config: Config) -> Api:
+        return manage._api(config, self.paths)
+
+    # -- the server --------------------------------------------------------------
+
+    def start(self, given: Settings, config: Config) -> None:
+        store = self.tls()
+        argv = [
+            str(self.paths.current / "llama-server"),
+            *render.server_args(
+                config, self.paths.presets, str(store.cert), str(store.key), str(keys.plain(self.paths.keys))
+            ),
+        ]
+        # Its own process group, so that the model processes it starts end with it.
+        self.child = subprocess.Popen(  # noqa: S603
+            argv, env=server_env(self.paths, given), cwd=str(self.paths.run), start_new_session=True
+        )
+
+    def stop(self) -> None:
+        child, self.child = self.child, None
+        if child is None:
+            return
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(child.pid, number)
+            except ProcessLookupError:
+                break
+            try:
+                child.wait(STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                continue
+            time.sleep(0.2)  # the model processes follow the router
+        child.wait()
+        try:  # this is process 1: collect what the router left behind
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            pass
+
+    def verify(self, given: Settings, config: Config) -> None:
+        """The API answers and the default model answers; raises `Unhealthy` otherwise."""
+        api = self.api(config)
+        end = time.monotonic() + given.start_seconds
+        while not api.healthy():
+            if self.child is None or self.child.poll() is not None:
+                raise Unhealthy("llama-server stopped while starting")
+            if time.monotonic() > end:
+                raise Unhealthy("the API did not answer in time")
+            time.sleep(1)
+        default = next((m for m in config.models if m.default), config.models[0])
+        try:
+            said = api.request(
+                "/v1/chat/completions",
+                {"model": default.id, "messages": [{"role": "user", "content": "Say OK."}], "max_tokens": 4},
+                timeout=max(30.0, end - time.monotonic()),
+            )
+            if not said.get("choices"):
+                raise Unhealthy(f"{default.id} gave no answer")
+        except (OSError, RuntimeError, ValueError) as exc:
+            if isinstance(exc, Unhealthy):
+                raise
+            raise Unhealthy(f"{default.id} does not answer: {exc}") from exc
+
+    def note(self, **state: Any) -> None:
+        files.write(self.paths.status, json.dumps({"at": int(time.time()), **state}, sort_keys=True) + "\n", 0o644)
+
+    def bring_up(self, given: Settings, config: Config) -> Config:
+        """Start with `config`. If it does not come up healthy and another configuration
+        last ran healthy on this data, go back to that one. Returns what runs.
+        """
+        wanted = manage.describe(config)
+        last = manage.previous(self.paths)
+        self.note(result="starting", **wanted)
+        try:
+            self.prepare(given, config)
+            self.start(given, config)
+            self.verify(given, config)
+        except (Unhealthy, RuntimeError, OSError) as exc:
+            self.stop()
+            reason = str(exc) or type(exc).__name__
+            same = last is not None and _content(last) == _content(config)
+            if last is None or same or not given.go_back:
+                self.note(result="failed", reason=reason, **wanted)
+                hint = ""
+                if same and last is not None and last.engine.build != config.engine.build:
+                    hint = f" (it ran with engine {last.engine.build}: start the previous image again)"
+                raise Unhealthy(reason + hint) from exc
+            files.say(f"not healthy with the new configuration ({reason}); going back to the last one that was")
+            old = parse({**last.source, "engine": config.source["engine"]})
+            self.prepare(given, old)
+            self.start(given, old)
+            try:
+                self.verify(given, old)
+            except Unhealthy as again:
+                self.stop()
+                self.note(result="failed", reason=f"{reason}; the previous configuration: {again}", **wanted)
+                raise
+            self.note(result="rolled_back", reason=reason, wanted=wanted["models"], **manage.describe(old))
+            return old
+        files.write(self.paths.applied, config.canonical(), 0o644)
+        removed = manage.prune(config, self.paths) if given.prune else []
+        self.note(result="running", removed=removed, **wanted)
+        return config
+
+    # -- process 1 ---------------------------------------------------------------
+
+    def _signal(self, number: int, _frame: Any) -> None:
+        self.wanted = "reload" if number == signal.SIGHUP else "stop"
+        if self.wanted == "stop" and not self.serving:
+            raise KeyboardInterrupt  # out of a download or a wait, at once
+
+    def run(self) -> int:
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(number, self._signal)
+        try:
+            given, config = load(self.env, self.paths)
+        except (Invalid, json.JSONDecodeError, UnicodeError, OSError) as exc:
+            files.say(f"invalid configuration: {exc}")
+            return 2
+        self.paths.run.mkdir(parents=True, exist_ok=True)
+        files.write(self.paths.pid, str(os.getpid()), 0o644)
+        try:
+            running = self.bring_up(given, config)
+        except KeyboardInterrupt:
+            self.stop()
+            return 0
+        except (Unhealthy, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            files.say(f"failed: {exc}")
+            return 1
+        self.serving = True
+        files.say(f"serving {', '.join(m.id for m in running.models)} on port {running.port}")
+        checked = time.monotonic()
+        while True:
+            if self.wanted == "stop":
+                self.stop()
+                return 0
+            if self.child is None or self.child.poll() is not None:
+                code = self.child.returncode if self.child else 1
+                files.say(f"llama-server stopped with {code}")
+                return code or 1
+            due = time.monotonic() - checked > RENEW_CHECK_SECONDS
+            if self.wanted == "reload" or due:
+                reload, self.wanted, checked = self.wanted == "reload", None, time.monotonic()
+                renewed = [] if self.paths.given.cert.exists() else certs.ensure(self.paths.tls, names_of(running))
+                if reload or renewed:
+                    files.say("restarting llama-server: " + (", ".join(renewed) or "keys or certificate changed"))
+                    self.stop()
+                    self.start(given, running)
+            time.sleep(1)
+
+
+# -- operations beside the running server --------------------------------------------
+
+
+def build_engine(args: argparse.Namespace, paths: ContainerPaths) -> dict[str, Any]:
+    """While the image is built: fetch the pinned engine, check it, unpack it."""
+    pins = json.loads(PINS.read_text(encoding="utf-8"))
+    arch = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64"}.get(args.arch, args.arch)
+    if args.backend not in BACKENDS or arch not in ARCHES:
+        raise Invalid(f"backend is one of {BACKENDS}, arch one of {ARCHES}")
+    checksum = pins["archives"].get(f"{args.backend}-{arch}", "")
+    if not SHA256.fullmatch(checksum):
+        raise Invalid(f"no pinned engine for {args.backend} on {arch}")
+    engine = Engine(pins["build"], args.backend, arch, checksum)
+    folder = files.install_engine(engine.url, checksum, paths.engines / f"{engine.build}-{engine.backend}-{arch}")
+    files.link(folder, paths.current)
+    info = {"name": "llama.cpp", "build": engine.build, "backend": engine.backend, "arch": arch, "sha256": checksum}
+    files.write(paths.engine_info, json.dumps(info, sort_keys=True) + "\n")
+    return {"result": "built", **info}
+
+
+def status(config: Config, args: argparse.Namespace) -> dict[str, Any]:
+    paths: ContainerPaths = args.paths
+    try:
+        last = json.loads(paths.status.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        last = {"result": "not started"}
+    found: dict[str, Any] = {"result": "observed", "observed": True, "last_start": last}
+    store = paths.given if paths.given.cert.exists() else paths.tls
+    found["certificate"] = (
+        {"kind": "provided", "certificate_days_left": certs.days_left(store.cert)}
+        if store is paths.given
+        else certs.describe(store)
+    )
+    try:
+        api = manage._api(config, paths)
+        if api.healthy():
+            found["models"] = [{"id": m["id"], "state": (m.get("status") or {}).get("value")} for m in api.models()]
+    except RuntimeError:
+        pass
+    return found
+
+
+def fetch(config: Config, args: argparse.Namespace) -> dict[str, Any]:
+    """Download the configured models and nothing else (e.g. before the first start)."""
+    paths: ContainerPaths = args.paths
+    got = [
+        file.url.rsplit("/", 1)[-1]
+        for model in config.models
+        for file in model.files()
+        if files.fetch(file, paths.model_file(file.sha256))
+    ]
+    return {"result": "fetched", "downloaded": got}
+
+
+def connect(config: Config, args: argparse.Namespace) -> dict[str, Any]:
+    """Address, authority and models. A key is shown only with `--client NAME`; the key
+    an orchestrator provided is its own and is never printed without being asked for.
+    """
+    paths: ContainerPaths = args.paths
+    if not args.client:
+        return manage.connection(config, paths, None, None)
+    return manage.connect(config, args)
+
+
+def prune(config: Config, args: argparse.Namespace) -> dict[str, Any]:
+    return {"result": "pruned", "removed": manage.prune(config, args.paths)}
+
+
+def certificate(config: Config, args: argparse.Namespace) -> dict[str, Any]:
+    paths: ContainerPaths = args.paths
+    if paths.given.cert.exists():
+        raise RuntimeError("the certificate is provided from outside; renew it there")
+    args.names = names_of(config)
+    return manage.certificate(config, args)
+
+
+OPERATIONS = {
+    "validate": manage.validate,
+    "fetch": fetch,
+    "status": status,
+    "health": manage.health,
+    "bench": manage.measure,
+    "models": manage.models,
+    "key": manage.key,
+    "connect": connect,
+    "certificate": certificate,
+    "backup": manage.backup,
+    "restore": manage.restore,
+    "prune": prune,
+}

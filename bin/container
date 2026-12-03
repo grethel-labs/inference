@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""The service in a container: `inference [OPERATION] [--format human|json]`.
+
+run        (default) download the models, make keys and certificate, run llama-server
+validate   check the configuration (changes nothing, connects nowhere)
+fetch      download the configured models and stop
+status     how the last start went, the certificate, which models are loaded
+health     the API answers, the default model answers and calls a tool if it should
+bench      measure speed and tool calling of every model (or --model ID)
+models     list models; --load ID or --unload ID
+key        add, list or revoke API keys: --add NAME, --revoke NAME, --list
+connect    address, certificate authority, models; with --client NAME also that key
+certificate  show it; --renew, --new-authority
+backup     keys and certificates to --to FILE (or - for standard output)
+restore    keys and certificates from --from FILE (or - for standard input)
+prune      delete model files the configuration no longer names
+
+The configuration comes from the environment (INFERENCE_MODELS and others, see
+docs/container.md) or from a file (INFERENCE_CONFIG, default /config/inference.json).
+Invalid configuration: exit code 2. Failure: 1. Keys are never logged.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from inference import container, manage  # noqa: E402
+from inference.config import Invalid  # noqa: E402
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("operation", nargs="?", default="run", choices=("run", "build-engine", *container.OPERATIONS))
+    parser.add_argument("--format", choices=("human", "json"), default="human")
+    parser.add_argument("--model", help="bench: only this model")
+    parser.add_argument("--load", help="models: load this one")
+    parser.add_argument("--unload", help="models: unload this one")
+    parser.add_argument("--add", help="key: a new key for this client")
+    parser.add_argument("--revoke", help="key: revoke this client's key")
+    parser.add_argument("--list", action="store_true", help="key: names of the clients")
+    parser.add_argument("--client", help="connect: show (or make) this client's key too")
+    parser.add_argument("--renew", action="store_true", help="certificate: a new server certificate now")
+    parser.add_argument("--renew-if-due", action="store_true", help="certificate: renew when close to its end")
+    parser.add_argument("--new-authority", action="store_true", help="certificate: replace the authority")
+    parser.add_argument("--to", help="backup: the file to write, or -")
+    parser.add_argument("--from", dest="source", help="restore: the file to read, or -")
+    parser.add_argument("--backend", default="cpu", help="build-engine: cpu or vulkan")
+    parser.add_argument("--arch", default=os.uname().machine, help="build-engine: x64 or arm64")
+    args = parser.parse_args()
+    env = dict(os.environ)
+    if args.operation == "run":
+        return container.Supervisor(env).run()
+    args.root = "/"
+    args.paths = container.paths_from(env)
+    result: dict = {"operation": args.operation, "service": "inference"}
+    code = 0
+    try:
+        if args.operation == "build-engine":
+            result.update(container.build_engine(args, args.paths))
+        else:
+            _given, config = container.load(env, args.paths)
+            result.update(container.OPERATIONS[args.operation](config, args))
+            if result.get("result") == "unhealthy":
+                code = 1
+    except (Invalid, json.JSONDecodeError, UnicodeError) as exc:
+        result.update(result="invalid_config", error=str(exc))
+        code = 2
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        detail = getattr(exc, "stderr", "") or ""
+        result.update(result="failed", error=f"{exc} {detail.strip()[:300]}".strip())
+        code = 1
+    # A backup written to standard output must be the only thing there.
+    out = sys.stderr if args.operation == "backup" and args.to == "-" else sys.stdout
+    if args.format == "json":
+        print(json.dumps(result, sort_keys=True), file=out)
+    else:
+        sys.stdout = out
+        manage.show(result)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

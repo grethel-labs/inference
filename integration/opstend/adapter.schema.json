@@ -1,0 +1,774 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/grethel-labs/opstend/main/docs/reference/adapter.schema.json",
+  "$defs": {
+    "AdapterStatus": {
+      "enum": [
+        "curated",
+        "draft",
+        "tested",
+        "approved"
+      ],
+      "title": "AdapterStatus",
+      "type": "string"
+    },
+    "ConfigFile": {
+      "additionalProperties": false,
+      "properties": {
+        "service": {
+          "title": "Service",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "content": {
+          "title": "Content",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "path",
+        "content"
+      ],
+      "title": "ConfigFile",
+      "type": "object"
+    },
+    "ControlAction": {
+      "additionalProperties": false,
+      "description": "A maintenance command the software offers, run on request in a one-off container\nwith the service's image, data, settings and network.",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,30}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 80,
+          "title": "Label",
+          "type": "string"
+        },
+        "help": {
+          "default": "",
+          "maxLength": 300,
+          "title": "Help",
+          "type": "string"
+        },
+        "service": {
+          "title": "Service",
+          "type": "string"
+        },
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "title": "Command",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "service",
+        "command"
+      ],
+      "title": "ControlAction",
+      "type": "object"
+    },
+    "DeviceKind": {
+      "enum": [
+        "gpu",
+        "usb",
+        "display",
+        "serial",
+        "audio"
+      ],
+      "title": "DeviceKind",
+      "type": "string"
+    },
+    "DeviceRequest": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/DeviceKind"
+        },
+        "selector": {
+          "default": "",
+          "title": "Selector",
+          "type": "string"
+        },
+        "optional": {
+          "default": false,
+          "title": "Optional",
+          "type": "boolean"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "DeviceRequest",
+      "type": "object"
+    },
+    "Egress": {
+      "enum": [
+        "none",
+        "allowlist",
+        "internet"
+      ],
+      "title": "Egress",
+      "type": "string"
+    },
+    "EnvVar": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        },
+        "secret": {
+          "default": false,
+          "title": "Secret",
+          "type": "boolean"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "EnvVar",
+      "type": "object"
+    },
+    "Exposure": {
+      "enum": [
+        "internal",
+        "lan",
+        "public"
+      ],
+      "title": "Exposure",
+      "type": "string"
+    },
+    "HealthSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "default": "http",
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "default": "/",
+          "title": "Path",
+          "type": "string"
+        },
+        "port": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Port"
+        }
+      },
+      "title": "HealthSpec",
+      "type": "object"
+    },
+    "NetworkPolicy": {
+      "properties": {
+        "egress": {
+          "$ref": "#/$defs/Egress",
+          "default": "none"
+        },
+        "egress_hosts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Egress Hosts",
+          "type": "array"
+        },
+        "lan": {
+          "default": false,
+          "title": "Lan",
+          "type": "boolean"
+        }
+      },
+      "title": "NetworkPolicy",
+      "type": "object"
+    },
+    "PortSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "container": {
+          "title": "Container",
+          "type": "integer"
+        },
+        "protocol": {
+          "default": "tcp",
+          "title": "Protocol",
+          "type": "string"
+        },
+        "exposure": {
+          "$ref": "#/$defs/Exposure",
+          "default": "internal"
+        },
+        "hostname": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hostname"
+        }
+      },
+      "required": [
+        "container"
+      ],
+      "title": "PortSpec",
+      "type": "object"
+    },
+    "Resources": {
+      "properties": {
+        "cpus": {
+          "default": 1.0,
+          "title": "Cpus",
+          "type": "number"
+        },
+        "memory_mb": {
+          "default": 512,
+          "title": "Memory Mb",
+          "type": "integer"
+        },
+        "storage_gb": {
+          "default": 5,
+          "title": "Storage Gb",
+          "type": "integer"
+        }
+      },
+      "title": "Resources",
+      "type": "object"
+    },
+    "ServiceSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "image": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image"
+        },
+        "build_context": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Build Context"
+        },
+        "dockerfile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dockerfile"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Command"
+        },
+        "ports": {
+          "items": {
+            "$ref": "#/$defs/PortSpec"
+          },
+          "title": "Ports",
+          "type": "array"
+        },
+        "volumes": {
+          "items": {
+            "$ref": "#/$defs/VolumeSpec"
+          },
+          "title": "Volumes",
+          "type": "array"
+        },
+        "env": {
+          "items": {
+            "$ref": "#/$defs/EnvVar"
+          },
+          "title": "Env",
+          "type": "array"
+        },
+        "health": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HealthSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cpus": {
+          "default": 1.0,
+          "title": "Cpus",
+          "type": "number"
+        },
+        "memory_mb": {
+          "default": 512,
+          "title": "Memory Mb",
+          "type": "integer"
+        },
+        "user": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "User"
+        },
+        "read_only": {
+          "default": true,
+          "title": "Read Only",
+          "type": "boolean"
+        },
+        "depends_on": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ServiceSpec",
+      "type": "object"
+    },
+    "Setting": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/SettingType",
+          "default": "string"
+        },
+        "default": {
+          "default": null,
+          "title": "Default"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "help": {
+          "default": "",
+          "title": "Help",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Options",
+          "type": "array"
+        },
+        "env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Env"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Service"
+        },
+        "also": {
+          "items": {
+            "$ref": "#/$defs/Target"
+          },
+          "title": "Also",
+          "type": "array"
+        },
+        "generate": {
+          "default": false,
+          "title": "Generate",
+          "type": "boolean"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Template"
+        }
+      },
+      "required": [
+        "name",
+        "label"
+      ],
+      "title": "Setting",
+      "type": "object"
+    },
+    "SettingType": {
+      "enum": [
+        "string",
+        "number",
+        "boolean",
+        "secret",
+        "select"
+      ],
+      "title": "SettingType",
+      "type": "string"
+    },
+    "Slot": {
+      "enum": [
+        "remote-access",
+        "secrets",
+        "identity",
+        "certificates",
+        "time",
+        "notifications",
+        "ai-model",
+        "credential-broker",
+        "backups",
+        "storage",
+        "public-entry"
+      ],
+      "title": "Slot",
+      "type": "string"
+    },
+    "SmokeTest": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "service": {
+          "title": "Service",
+          "type": "string"
+        },
+        "port": {
+          "title": "Port",
+          "type": "integer"
+        },
+        "path": {
+          "default": "/",
+          "title": "Path",
+          "type": "string"
+        },
+        "expect_status": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Expect Status",
+          "type": "array"
+        },
+        "expect_text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expect Text"
+        }
+      },
+      "required": [
+        "name",
+        "service",
+        "port"
+      ],
+      "title": "SmokeTest",
+      "type": "object"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "description": "A further variable that receives the same value, e.g. the database's own name for it.",
+      "properties": {
+        "env": {
+          "title": "Env",
+          "type": "string"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Service"
+        }
+      },
+      "required": [
+        "env"
+      ],
+      "title": "Target",
+      "type": "object"
+    },
+    "VolumeSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "backup": {
+          "default": true,
+          "title": "Backup",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "path"
+      ],
+      "title": "VolumeSpec",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    },
+    "description": {
+      "title": "Description",
+      "type": "string"
+    },
+    "category": {
+      "default": "other",
+      "title": "Category",
+      "type": "string"
+    },
+    "homepage": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Homepage"
+    },
+    "status": {
+      "$ref": "#/$defs/AdapterStatus",
+      "default": "curated"
+    },
+    "provides": {
+      "items": {
+        "$ref": "#/$defs/Slot"
+      },
+      "title": "Provides",
+      "type": "array"
+    },
+    "services": {
+      "items": {
+        "$ref": "#/$defs/ServiceSpec"
+      },
+      "title": "Services",
+      "type": "array"
+    },
+    "settings": {
+      "items": {
+        "$ref": "#/$defs/Setting"
+      },
+      "title": "Settings",
+      "type": "array"
+    },
+    "files": {
+      "items": {
+        "$ref": "#/$defs/ConfigFile"
+      },
+      "title": "Files",
+      "type": "array"
+    },
+    "resources": {
+      "$ref": "#/$defs/Resources"
+    },
+    "devices": {
+      "items": {
+        "$ref": "#/$defs/DeviceRequest"
+      },
+      "title": "Devices",
+      "type": "array"
+    },
+    "network": {
+      "$ref": "#/$defs/NetworkPolicy"
+    },
+    "tests": {
+      "items": {
+        "$ref": "#/$defs/SmokeTest"
+      },
+      "title": "Tests",
+      "type": "array"
+    },
+    "actions": {
+      "items": {
+        "$ref": "#/$defs/ControlAction"
+      },
+      "title": "Actions",
+      "type": "array"
+    },
+    "backup_paths": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Backup Paths",
+      "type": "array"
+    },
+    "update": {
+      "default": "minor",
+      "title": "Update",
+      "type": "string"
+    },
+    "architectures": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Architectures",
+      "type": "array"
+    },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Notes",
+      "type": "array"
+    },
+    "origin": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Origin"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "version",
+    "description",
+    "services"
+  ],
+  "title": "Adapter",
+  "type": "object"
+}

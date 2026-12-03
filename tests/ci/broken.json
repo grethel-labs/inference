@@ -1,0 +1,17 @@
+{
+  "service": "inference",
+  "models": [
+    {
+      "id": "not-a-model",
+      "license": "apache-2.0",
+      "tools": false,
+      "default": true,
+      "model": {
+        "url": "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/README.md",
+        "sha256": "09b1f05942d11f5c47aac9789dde6fa8e431cdd541028532a7fb6f1c0e63d939",
+        "size": 10039
+      },
+      "options": {"ctx-size": 4096, "parallel": 1}
+    }
+  ]
+}
