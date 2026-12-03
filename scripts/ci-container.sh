@@ -211,17 +211,21 @@ echo "ok   a key made before the backup works with the authority from before the
 if [ "$VARIANT" = vulkan ]; then
   # Everything above ran on the CPU: llama.cpp's Vulkan build takes only real GPUs unless
   # told otherwise, and this machine has none. Here it is told to use Mesa's software
-  # device for four layers: slow, but it shows that the backend loads and computes.
-  step "the Vulkan backend computes: four layers on Mesa's software device"
+  # device for four layers. llama.cpp does not log where layers went at its normal
+  # verbosity, so this shows only: the build finds the device, loads and answers.
+  step "the Vulkan build finds Mesa's software device when it is named, and answers with four layers given to it"
   start "$IMAGE" -v "$HERE/tests/ci/vulkan.json:/config/inference.json:ro" -e INFERENCE_API_KEY="$KEY" \
     -e INFERENCE_VULKAN_DEVICES=0
   wait_for running 900
-  log
-  "$RUNTIME" exec -e GGML_VK_VISIBLE_DEVICES=0 $P-api /opt/inference/current/llama-server --list-devices 2>&1 \
-    | tee "$WORK/devices" | cut -c1-200
-  { grep -i "vulkan\|vk\|offload\|gpu\|device\|backend\|layer" "$WORK/log" || true; } | cut -c1-220 | sed -n 1,60p
-  grep -i -q "llvmpipe" "$WORK/log" || fail "llama.cpp did not find the software device"
-  grep -q "offloaded 4/" "$WORK/log" || fail "no layers were given to the Vulkan device"
+  "$RUNTIME" exec $P-api /opt/inference/current/llama-server --list-devices > "$WORK/devices" 2>&1 || true
+  grep -q "Vulkan0" "$WORK/devices" && fail "the software device is used without being named: $(cat "$WORK/devices")"
+  "$RUNTIME" exec -e GGML_VK_VISIBLE_DEVICES=0 $P-api /opt/inference/current/llama-server --list-devices > "$WORK/devices" 2>&1 || true
+  grep "Vulkan0: llvmpipe" "$WORK/devices" || fail "llama.cpp does not find the software device: $(cat "$WORK/devices")"
+  inside 'import pathlib
+found = [p for p in pathlib.Path("/proc").glob("[0-9]*") if (p / "cmdline").read_bytes().split(b"\0")[0].endswith(b"/llama-server")]
+assert found and all(b"GGML_VK_VISIBLE_DEVICES=0" in (p / "environ").read_bytes() for p in found), "the device was not named to llama-server"
+assert any(b"--n-gpu-layers\x004" in (p / "cmdline").read_bytes() for p in found), "no model process was given four layers"
+print("ok   the model process has the device and four layers for it")'
   client "$KEY" smollm2-135m-q3
 fi
 
