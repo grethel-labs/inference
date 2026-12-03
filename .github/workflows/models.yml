@@ -33,12 +33,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The measurement reads a prompt of about 9,000 tokens; the small model's
-          # window in the table is shorter than that.
-          - {model: qwen3-0.6b, context: "16384", without: ""}
-          - {model: qwen3.5-4b, context: "", without: ""}
+          # The measurement reads a prompt of about 9,000 tokens; the test model's window
+          # in the table is shorter than that, so it gets the health check only. Every
+          # run of the checks uses it for real.
+          - {model: qwen3-0.6b, context: "", without: "", measure: false}
+          - {model: qwen3.5-4b, context: "", without: "", measure: true}
           # A comparison, when one is wanted: the same entry without some of its options.
-          # - {model: qwen3.5-4b, context: "", without: "flash-attn"}
+          # - {model: qwen3.5-4b, context: "", without: "flash-attn", measure: true}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,11 +53,12 @@ jobs:
           load: true
           tags: inference:ci
           provenance: false
-      - name: Download, start, health with a tool call, measure
+      - name: Download, start, health (with a tool call where the table says tools), measure
         env:
           MODEL: ${{ matrix.model }}
           CONTEXT: ${{ matrix.context }}
           WITHOUT: ${{ matrix.without }}
+          MEASURE: ${{ matrix.measure }}
         shell: bash -euo pipefail {0}
         run: |
           nproc; free -m | sed -n 2p
@@ -80,6 +82,8 @@ jobs:
             sleep 1
           done
           docker exec api inference health --format json
-          docker exec api inference bench --format json > bench.json || { cat bench.json; exit 1; }
-          python3 -m json.tool bench.json
+          if [ "$MEASURE" = true ]; then
+            docker exec api inference bench --format json > bench.json || { cat bench.json; exit 1; }
+            python3 -m json.tool bench.json
+          fi
           docker stats --no-stream --format 'memory in use with the model loaded: {{.MemUsage}}' api

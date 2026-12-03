@@ -60,5 +60,8 @@ class Api:
         return list(self.request("/models", timeout=30).get("data", []))
 
     def chat(self, model: str, messages: list[dict[str, Any]], **more: Any) -> dict[str, Any]:
-        found: dict[str, Any] = self.request("/v1/chat/completions", {"model": model, "messages": messages, **more})
+        # Half an hour: a long prompt on a CPU takes minutes before the answer starts.
+        found: dict[str, Any] = self.request(
+            "/v1/chat/completions", {"model": model, "messages": messages, **more}, timeout=1800
+        )
         return found
