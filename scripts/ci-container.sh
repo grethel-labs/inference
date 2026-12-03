@@ -6,8 +6,9 @@
 #   scripts/ci-container.sh IMAGE [cpu|vulkan]
 #   PREVIOUS=ghcr.io/…:0.1.0 scripts/ci-container.sh IMAGE     also: upgrade from, and back to, that image
 #
-# Needs docker (or RUNTIME=podman), python3 and a network. It downloads a 105 MB and a
-# 94 MB model (SmolLM2 135M, Apache-2.0) through the proxy.
+# Needs docker (or RUNTIME=podman), python3 and a network. It downloads two small models
+# through the proxy: Qwen3 0.6B (397 MB, its chat template knows tools) and SmolLM2 135M
+# (94 MB), both Apache-2.0.
 set -euo pipefail
 
 IMAGE=${1:?usage: ci-container.sh IMAGE [cpu|vulkan]}
@@ -16,14 +17,19 @@ RUNTIME=${RUNTIME:-docker}
 PREVIOUS=${PREVIOUS:-}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d)
-MODEL=smollm2-135m-instruct
+MODEL=qwen3-0.6b
 KEY=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
 # docker.io/ubuntu/squid:6.6-24.04_edge, the proxy OpsTend uses
 SQUID=docker.io/ubuntu/squid@sha256:d9c34c5ab74c6dd41cf1070d9b4221aac072e67e983527ca2d41512958f77506
 P=inference-ci
 
 step() { printf '\n=== %s\n' "$*"; }
-fail() { printf 'FAILED: %s\n' "$*" >&2; "$RUNTIME" logs --tail 80 $P-api 2>&1 | sed 's/^/    /' >&2 || true; exit 1; }
+fail() {
+  printf 'FAILED: %s\n' "$*" >&2
+  "$RUNTIME" logs --tail 80 $P-api 2>&1 | sed 's/^/    /' >&2 || true
+  "$RUNTIME" logs --tail 20 $P-egress 2>&1 | sed 's/^/    proxy: /' >&2 || true
+  exit 1
+}
 field() { python3 -c 'import json,sys; d=json.load(sys.stdin)
 for k in sys.argv[1].split("."): d=d[k]
 print(d if isinstance(d,str) else json.dumps(d))' "$1"; }
@@ -66,10 +72,11 @@ wait_for() {  # wait_for RESULT [seconds]: the result of the last start, as `sta
   fail "waited for '$wanted', the last start says '$found'"
 }
 
-client() {  # client KEY MODEL [CA file]: a client in the same network, with only what `connect` gave it
+client() {  # client KEY MODEL: a client in the same network, with only what `connect` gave it
+  local more=(); [ "$2" = $MODEL ] || more=(--no-tool-call)  # the second model's template knows no tools
   "$RUNTIME" run --rm --network $P-sealed "${FLOOR[@]}" -v "$HERE/scripts/smoke.py:/smoke.py:ro" \
-    -v "${3:-$WORK/ca.pem}:/ca.pem:ro" --entrypoint python3 "$IMAGE" \
-    /smoke.py --url https://api:9444 --ca /ca.pem --key "$1" --model "$2" --wait 90
+    -v "$WORK/ca.pem:/ca.pem:ro" --entrypoint python3 "$IMAGE" \
+    /smoke.py --url https://api:9444 --ca /ca.pem --key "$1" --model "$2" --wait 90 "${more[@]}"
 }
 
 inside() { "$RUNTIME" exec $P-api python3 -c "$1"; }
@@ -87,11 +94,15 @@ http_access deny CONNECT !SSL_ports
 http_access allow allowed
 http_access deny all
 cache deny all
-access_log stdio:/dev/stdout
 SQUID
 "$RUNTIME" run -d --name $P-egress --network $P-out --ulimit nofile=4096:4096 --memory=128m \
   -v "$WORK/squid.conf:/etc/squid/squid.conf:ro" "$SQUID" >/dev/null
 "$RUNTIME" network connect --alias egress $P-sealed $P-egress
+for _ in $(seq 30); do
+  "$RUNTIME" exec $P-egress sh -c 'exec 3<>/dev/tcp/127.0.0.1/3128' 2>/dev/null && break
+  sleep 1
+done
+[ "$("$RUNTIME" inspect -f '{{.State.Running}}' $P-egress)" = true ] || fail "the proxy does not run"
 "$RUNTIME" volume create $P-models >/dev/null
 "$RUNTIME" volume create $P-state >/dev/null
 
@@ -211,5 +222,8 @@ if [ -n "$PREVIOUS" ]; then
   wait_for running
   echo "ok   the new image runs on the previous image's data, and the previous image on the new one's"
 fi
+
+step "the hosts the proxy was asked for (everything the service needed from outside)"
+"$RUNTIME" logs $P-egress 2>&1 | awk '$7 ~ /:443$/ {print $4, $7}' | sort | uniq -c
 
 printf '\nall container checks passed (%s, %s)\n' "$VARIANT" "$RUNTIME"

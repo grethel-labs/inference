@@ -1,0 +1,63 @@
+name: Model table
+# Fetches every file of models/table.json from its source and checks size and SHA-256,
+# then runs the models small enough for a CI machine on its CPU: the real health check
+# (an answer, and a tool call the model decides itself) and the speed measurement.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [models/table.json, container/engine.json]
+  pull_request:
+    paths: [models/table.json, container/engine.json]
+permissions:
+  contents: read
+concurrency:
+  group: models-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  files:
+    name: Size and SHA-256 of every file
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check_table.py
+
+  run:
+    name: ${{ matrix.model }} on a CPU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [qwen3-0.6b, qwen3.5-4b]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: container/Dockerfile
+          build-args: BACKEND=cpu
+          load: true
+          tags: inference:ci
+          provenance: false
+      - name: Download, start, health with a tool call, measure
+        env:
+          MODEL: ${{ matrix.model }}
+        run: |
+          nproc; free -m | sed -n 2p
+          docker run -d --name api --read-only --tmpfs /tmp:rw,size=64m --cap-drop=ALL \
+            -e INFERENCE_MODELS="$MODEL" -e INFERENCE_START_SECONDS=2400 inference:ci
+          for _ in $(seq 2400); do
+            [ "$(docker inspect -f '{{.State.Running}}' api)" = true ] || { docker logs --tail 80 api; exit 1; }
+            docker exec api inference status --format json 2>/dev/null | grep -q '"result": "running"' && break
+            sleep 1
+          done
+          docker exec api inference health --format json
+          docker exec api inference bench --format json | python3 -m json.tool
+          docker stats --no-stream --format 'memory in use with the model loaded: {{.MemUsage}}' api

@@ -28,7 +28,7 @@ settings:
   - name: model
     label: Model
     type: select
-    options: [qwen3.5-4b, smollm2-135m-instruct]
+    options: [qwen3.5-4b, qwen3-0.6b]
     default: qwen3.5-4b
     required: true
     env: INFERENCE_MODELS

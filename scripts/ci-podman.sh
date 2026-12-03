@@ -27,7 +27,7 @@ podman run --detach --replace --name $P-api \
   --cpus=2 --memory=2g --pids-limit=1024 --read-only "--tmpfs=/tmp:rw,size=64m" \
   --volume $P-models:/data/models:Z --volume $P-state:/data/state:Z \
   --env INFERENCE_CLIENT=opstend --env INFERENCE_GO_BACK=0 --env INFERENCE_PRUNE=1 \
-  --env INFERENCE_MODELS=smollm2-135m-instruct --env INFERENCE_NAMES=localhost \
+  --env INFERENCE_MODELS=qwen3-0.6b --env INFERENCE_NAMES=localhost \
   --secret $P-key,type=env,target=INFERENCE_API_KEY \
   --publish 127.0.0.1:9444:9444/tcp "$IMAGE" >/dev/null
 
@@ -39,12 +39,12 @@ done
 podman exec $P-api inference connect --format json \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["ca_pem"], end="")' > "$WORK/ca.pem"
 python3 "$HERE/scripts/smoke.py" --url https://localhost:9444 --ca "$WORK/ca.pem" --key "$KEY" \
-  --model smollm2-135m-instruct --wait 60
+  --model qwen3-0.6b --wait 60
 podman exec $P-api id
 podman top $P-api huser user args | head -5
 # A one-off command beside the running service, as OpsTend runs an adapter's actions.
 podman run --rm --userns=container:$P-api --volumes-from $P-api --read-only --cap-drop=ALL \
-  --env INFERENCE_MODELS=smollm2-135m-instruct --env INFERENCE_NAMES=localhost \
+  --env INFERENCE_MODELS=qwen3-0.6b --env INFERENCE_NAMES=localhost \
   '--entrypoint=["inference"]' "$IMAGE" connect --format json \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ca_pem"] and d["url"] == "https://localhost:9444/v1", d; print("ok   the connection data can be read by a one-off command:", d["url"], [m["id"] for m in d["models"]])'
 printf '\nall podman checks passed\n'

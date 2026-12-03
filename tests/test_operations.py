@@ -332,7 +332,7 @@ class TableTest(unittest.TestCase):
         self.assertEqual(table.model(entry)["model"], example["model"])
 
     def test_a_context_outside_the_model_is_refused(self):
-        entry = self.table["smollm2-135m-instruct"]
+        entry = self.table["qwen3-0.6b"]
         self.assertEqual(table.model(entry, context=2048)["options"]["ctx-size"], 2048)
         with self.assertRaises(config.Invalid):
             table.model(entry, context=entry["context_max"] + 1)

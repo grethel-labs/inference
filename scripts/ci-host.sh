@@ -9,6 +9,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d)
 ARCH=$(case "$(uname -m)" in x86_64) echo x64 ;; aarch64) echo arm64 ;; esac)
+QWEN=https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/50968a4468ef4233ed78cd7c3de230dd1d61a56b
 SMOL=https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c
 
 step() { printf '\n=== %s\n' "$*"; }
@@ -18,7 +19,7 @@ field() { python3 -c 'import json,sys; d=json.load(sys.stdin)
 for k in sys.argv[1].split("."): d=d[k]
 print(d if isinstance(d,str) else json.dumps(d))' "$1"; }
 
-config() {  # config FILE BUILD SHA256 MODEL-ID MODEL-FILE MODEL-SHA MODEL-SIZE
+config() {  # config FILE BUILD SHA256 MODEL-ID MODEL-URL MODEL-SHA MODEL-SIZE
   cat > "$1" <<JSON
 {
   "service": "inference",
@@ -27,13 +28,14 @@ config() {  # config FILE BUILD SHA256 MODEL-ID MODEL-FILE MODEL-SHA MODEL-SIZE
   "listen": {"host": "0.0.0.0", "port": 9444, "names": ["localhost"], "allow_from": ["127.0.0.0/8"]},
   "models": [
     {"id": "$4", "license": "apache-2.0", "tools": false, "default": true,
-     "model": {"url": "$SMOL/$5", "sha256": "$6", "size": $7},
-     "options": {"ctx-size": 4096, "parallel": 1}}
+     "model": {"url": "$5", "sha256": "$6", "size": $7},
+     "options": {"ctx-size": 4096, "parallel": 1, "reasoning": "off"}}
   ]
 }
 JSON
 }
-# Two engine builds (upstream v1.0.0 and a later one), two models, and a file that is no model.
+# Two engine builds (upstream v1.0.0 and a later one), two models (Qwen3 0.6B, whose chat
+# template knows tools, and SmolLM2 135M), and a file that is no model.
 if [ "$ARCH" = x64 ]; then
   OLD=0bc1f091e8916102b6d8f2cf944233a620e90a0f856c72d0ce41150c65c2e72e
   NEW=7dd1899af7f0ddda42920d383b7dcda7097c1e5e45fcef582b68ea66badb46de
@@ -41,15 +43,16 @@ else
   OLD=dc7aa17a67884619b7223870aca9fd6addbc01717713b04a714add1c31137359
   NEW=cdc29168b4a214c5e4c796c8218694b7ece9317ddf1e1641b4325b0f0dd6eaa3
 fi
-config "$WORK/a.json" b12359 "$OLD" smollm2-135m-instruct SmolLM2-135M-Instruct-Q4_K_M.gguf \
-  2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d 105454432
-config "$WORK/b.json" b12464 "$NEW" smollm2-135m-q3 SmolLM2-135M-Instruct-Q3_K_M.gguf \
+config "$WORK/a.json" b12359 "$OLD" qwen3-0.6b "$QWEN/Qwen3-0.6B-Q4_K_M.gguf" \
+  ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a 396705472
+config "$WORK/b.json" b12464 "$NEW" smollm2-135m-q3 "$SMOL/SmolLM2-135M-Instruct-Q3_K_M.gguf" \
   0b431be309b25c9496463b3362d89a7156c44cdd899ee64f1390f11a059188ef 93510496
-config "$WORK/broken.json" b12464 "$NEW" not-a-model README.md \
+config "$WORK/broken.json" b12464 "$NEW" not-a-model "$SMOL/README.md" \
   09b1f05942d11f5c47aac9789dde6fa8e431cdd541028532a7fb6f1c0e63d939 10039
 
-smoke() {  # smoke KEY MODEL [CA file]
-  python3 "$HERE/scripts/smoke.py" --url https://localhost:9444 --ca "${3:-$WORK/ca.pem}" --key "$1" --model "$2" --wait 60
+smoke() {  # smoke KEY MODEL
+  local more=(); [ "$2" = qwen3-0.6b ] || more=(--no-tool-call)
+  python3 "$HERE/scripts/smoke.py" --url https://localhost:9444 --ca "$WORK/ca.pem" --key "$1" --model "$2" --wait 60 "${more[@]}"
 }
 
 step "plan and apply"
@@ -60,7 +63,7 @@ svc health | field result | grep -qx healthy || fail "not healthy"
 svc connect --client ci > "$WORK/connect.json"
 field ca_pem < "$WORK/connect.json" > "$WORK/ca.pem"
 KEY=$(field api_key < "$WORK/connect.json")
-smoke "$KEY" smollm2-135m-instruct
+smoke "$KEY" qwen3-0.6b
 
 step "the fence: the service cannot connect out, and only the service reaches the model processes"
 sudo -u inference python3 -c 'import socket
@@ -78,7 +81,7 @@ for port in $CHILDREN; do
   sudo curl -s -m 5 -o /dev/null -w "ok   port $port: refused to others, root gets %{http_code}\n" "http://127.0.0.1:$port/health" \
     || fail "root does not reach the model process on port $port (is the rule too strict?)"
 done
-smoke "$KEY" smollm2-135m-instruct >/dev/null || fail "the router no longer reaches its model process"
+smoke "$KEY" qwen3-0.6b >/dev/null || fail "the router no longer reaches its model process"
 
 step "upgrade: a newer pinned engine and another model"
 CONFIG=$WORK/b.json svc upgrade | tee "$WORK/upgrade.json" | field result | grep -qx upgraded || fail "$(cat "$WORK/upgrade.json")"
@@ -98,12 +101,12 @@ echo "ok   the previous model answers"
 step "upgrade back to the older engine: the way back for an engine"
 svc upgrade | field result | grep -qx upgraded || fail "could not go back to b12359"
 readlink /opt/inference/current | grep -q b12359 || fail "the engine is $(readlink /opt/inference/current)"
-smoke "$KEY" smollm2-135m-instruct >/dev/null || fail "not answering on the older engine"
+smoke "$KEY" qwen3-0.6b >/dev/null || fail "not answering on the older engine"
 echo "ok"
 
 step "certificate renewal: by hand, and by the timer when it is due; the client's authority stays"
 svc certificate --renew | field changed
-smoke "$KEY" smollm2-135m-instruct >/dev/null || fail "a client with the old authority fails after renewal"
+smoke "$KEY" qwen3-0.6b >/dev/null || fail "a client with the old authority fails after renewal"
 systemctl is-enabled inference-renew.timer >/dev/null || fail "the renewal timer is not enabled"
 sudo python3 -c '
 import sys; sys.path.insert(0, "/opt/inference/tool")
@@ -115,7 +118,7 @@ sudo systemctl restart inference.service
 sudo systemctl start inference-renew.service || fail "the renewal service failed"
 LEFT=$(svc certificate | field certificate_days_left)
 [ "$LEFT" -gt 800 ] || fail "the timer's run left $LEFT days"
-smoke "$KEY" smollm2-135m-instruct >/dev/null || fail "a client with the old authority fails after the timer renewed"
+smoke "$KEY" qwen3-0.6b >/dev/null || fail "a client with the old authority fails after the timer renewed"
 echo "ok   renewed by the timer's service ($LEFT days), same authority"
 
 step "backup, destroy with everything, apply, restore: the old key and authority work again"
@@ -124,14 +127,14 @@ sudo stat -c '%a' "$WORK/backup.tar.gz" | grep -qx 600 || fail "the backup is re
 svc destroy --purge | field result
 svc apply | field changed
 svc restore --from "$WORK/backup.tar.gz" | field files
-smoke "$KEY" smollm2-135m-instruct >/dev/null || fail "the restored key or authority does not work"
+smoke "$KEY" qwen3-0.6b >/dev/null || fail "the restored key or authority does not work"
 echo "ok"
 
 step "upgrade --prune removes the engine and model that are no longer named"
 CONFIG=$WORK/b.json svc upgrade --prune | tee "$WORK/prune.json" | field result | grep -qx upgraded || fail "$(cat "$WORK/prune.json")"
 field removed < "$WORK/prune.json"
-[ "$(ls /opt/inference/engine | wc -l)" = 1 ] || fail "engines left: $(ls /opt/inference/engine)"
-[ "$(ls /var/lib/inference/models/*.gguf | wc -l)" = 1 ] || fail "models left"
+[ "$(find /opt/inference/engine -mindepth 1 -maxdepth 1 | wc -l)" = 1 ] || fail "engines left"
+[ "$(find /var/lib/inference/models -name '*.gguf' | wc -l)" = 1 ] || fail "models left"
 
 step "status and destroy"
 CONFIG=$WORK/b.json svc status
