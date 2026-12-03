@@ -37,8 +37,8 @@ jobs:
           # window in the table is shorter than that.
           - {model: qwen3-0.6b, context: "16384", without: ""}
           - {model: qwen3.5-4b, context: "", without: ""}
-          - {model: qwen3-0.6b, context: "16384", without: "cache-type-k cache-type-v"}
-          - {model: qwen3.5-4b, context: "", without: "cache-type-k cache-type-v"}
+          # A comparison, when one is wanted: the same entry without some of its options.
+          # - {model: qwen3.5-4b, context: "", without: "flash-attn"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
