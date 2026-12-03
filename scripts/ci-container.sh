@@ -38,7 +38,7 @@ trap cleanup EXIT
 cleanup; mkdir -p "$WORK"
 
 # The orchestrator's floor for every container.
-FLOOR=(--cap-drop=ALL --security-opt=no-new-privileges --read-only --tmpfs=/tmp:rw,size=64m
+FLOOR=(--cap-drop=ALL --security-opt=no-new-privileges --read-only "--tmpfs=/tmp:rw,size=64m"
        --cpus=2 --memory=2g --pids-limit=1024)
 EXTRA=()
 [ "$VARIANT" = vulkan ] && EXTRA=(-e INFERENCE_VULKAN_DEVICES=0)  # Mesa's software device: there is no GPU here
