@@ -105,10 +105,10 @@ class RenderTest(unittest.TestCase):
         self.assertIn("SupplementaryGroups=gpu-a\n", render.unit(self.config, self.paths, ["gpu-a"]))
 
     def test_the_service_checks_itself_where_it_listens(self):
-        """Found in the lab: bound to one address, `apply` waited on 127.0.0.1 for ever."""
+        """Found in use: bound to one address, `apply` waited on 127.0.0.1 for ever."""
         self.assertEqual(manage.local_address(self.config), "127.0.0.1")
-        bound = config.parse(changed(lambda c: c["listen"].update(host="172.29.0.2")))
-        self.assertEqual(manage.local_address(bound), "172.29.0.2")
+        bound = config.parse(changed(lambda c: c["listen"].update(host="192.0.2.2")))
+        self.assertEqual(manage.local_address(bound), "192.0.2.2")
 
     def test_the_context_of_one_request(self):
         shared = config.parse(changed(lambda c: c["models"][0]["options"].update(parallel=4)))

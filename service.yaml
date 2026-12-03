@@ -1,9 +1,9 @@
 schemaVersion: v0alpha1
 name: inference
-status: lab-tested
+status: tested
 capabilities:
   implemented: [validate, plan, apply, status, health, bench, models, key, connect, destroy]
-  planned: [upgrade]
+  not_implemented: [upgrade, backup, restore]
 provides: [inference]
 api: openai-chat-completions
 dependencies: []

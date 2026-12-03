@@ -1,6 +1,6 @@
 # OpsTend integration
 
-**Status: tested in the lab** (OpsTend 0.27 with Zorec using tools).
+**Status: tested** with OpsTend 0.27 (Zorec using tools), on one machine.
 
 OpsTend talks to this service as an OpenAI-compatible model server. `connect` gives what
 OpsTend needs, in one JSON object:
@@ -17,7 +17,7 @@ sudo bin/service connect --config /etc/inference.json --client opstend --format 
 In OpsTend: **Settings → Zorec & AI → add a model source → "Model server in my network"**:
 address = `url`, API key = `api_key`, certificate = `ca_pem`, model = a model's `id`,
 context = its `context_tokens`. Zorec then calls OpsTend's tools through the model
-(OpsTend 0.27 and later).
+(tried with OpsTend 0.27).
 
 Measured through OpsTend with Qwen3.6-35B-A3B: answers after looking things up in
 2.4–5.5 s; a change offered as a button that a person approves.
@@ -26,8 +26,8 @@ Found while connecting: with thinking on, the model spent OpsTend's short test r
 on thoughts and returned no text, and every answer took twice as long. The example
 configuration therefore sets `reasoning: off` and offers a second entry with thinking.
 
-The lab's model container runs this service since 1 December 2026, reached through a
-TCP relay on its host: `listen.host` is the container's own address, `listen.allow_from`
-the relay, and `listen.names` the address clients use. Found while moving it there: bound
-to one address, `apply` checked itself on 127.0.0.1 and waited for ever; and the GPU
-devices passed into the container belonged to a group not called `render`. Both fixed.
+Behind a relay or proxy on another address: `listen.host` is the address the service
+binds, `listen.allow_from` the relay, and `listen.names` the address clients use (it goes
+into the certificate). Found in that setup and fixed: bound to one address, `apply` checked
+itself on 127.0.0.1 and waited for ever; and GPU devices passed into a container can belong
+to a group not called `render`.

@@ -4,7 +4,7 @@ A local model API for the fleet: language models on your own hardware, behind on
 **OpenAI-compatible** API, fast, with models that are easy to switch. OpsTend's assistant
 Zorec uses it; any program that speaks the OpenAI chat API can.
 
-**Status: tested in the lab** on one AMD Strix Halo machine (Radeon 8060S, Vulkan),
+**Status: tested** on one AMD Strix Halo machine (Radeon 8060S, Vulkan),
 in a Debian 13 container. Not tried: other GPUs, ROCm, CUDA, arm64.
 
 ## What it is
