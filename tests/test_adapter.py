@@ -22,7 +22,8 @@ except ImportError:  # pragma: no cover - CI installs tests/requirements.txt
     jsonschema = yaml = None
 
 FOLDER = ROOT / "integration/opstend"
-IMAGE = re.compile(r"ghcr\.io/grethel-labs/inference:(\d+\.\d+\.\d+)(-vulkan)?(@sha256:[0-9a-f]{64})?")
+# A released image, by tag and digest.
+IMAGE = re.compile(r"ghcr\.io/grethel-labs/inference:(\d+\.\d+\.\d+)(-vulkan)?@sha256:[0-9a-f]{64}")
 
 
 @unittest.skipIf(yaml is None and not os.environ.get("CI"), "needs PyYAML and jsonschema (tests/requirements.txt)")

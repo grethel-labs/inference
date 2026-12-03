@@ -8,10 +8,6 @@ permissions:
 concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: true
-env:
-  # A released image the new one must be able to follow, and be followed by, on the
-  # same data volumes. Empty while there is none.
-  PREVIOUS: ""
 jobs:
   service:
     name: Lint, types and unit tests
@@ -48,6 +44,9 @@ jobs:
     name: Image (${{ matrix.variant }}, ${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read # the released image, for the upgrade check
     strategy:
       fail-fast: false
       matrix:
@@ -68,15 +67,23 @@ jobs:
           load: true
           tags: inference:ci
           provenance: false
-      - name: Run it sealed, as a client, through an upgrade and a restore
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The released image is the one the OpsTend adapter manifest names, by digest. The
+      # new image must run on its data volumes, and the released one on the new image's.
+      - name: Run it sealed, as a client, through a restore and an upgrade from the released image
         env:
           VARIANT: ${{ matrix.variant }}
         run: |
-          if [ -n "$PREVIOUS" ]; then
-            [ "$VARIANT" = cpu ] || PREVIOUS="$PREVIOUS-vulkan"
-            export PREVIOUS="ghcr.io/grethel-labs/inference:$PREVIOUS"
-          fi
-          scripts/ci-container.sh inference:ci "$VARIANT"
+          manifest=integration/opstend/adapter.yaml
+          [ "$VARIANT" = cpu ] || manifest=integration/opstend/adapter-vulkan.yaml
+          PREVIOUS=$(sed -n 's/^ *image: *//p' "$manifest")
+          case "$PREVIOUS" in *@sha256:*) ;; *) echo "no released image in $manifest"; exit 1 ;; esac
+          docker pull --quiet "$PREVIOUS"
+          PREVIOUS="$PREVIOUS" scripts/ci-container.sh inference:ci "$VARIANT"
 
   podman:
     name: Image under rootless Podman, with OpsTend's options

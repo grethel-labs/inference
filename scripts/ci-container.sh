@@ -4,7 +4,7 @@
 # proxy that allows the model source only (the arrangement OpsTend uses).
 #
 #   scripts/ci-container.sh IMAGE [cpu|vulkan]
-#   PREVIOUS=ghcr.io/…:0.1.0 scripts/ci-container.sh IMAGE     also: upgrade from, and back to, that image
+#   PREVIOUS=ghcr.io/…:0.1.0 scripts/ci-container.sh IMAGE     also: upgrade from that image, and back to it
 #
 # Needs docker (or RUNTIME=podman), python3 and a network. It downloads two small models
 # through the proxy: Qwen3 0.6B (397 MB, its chat template knows tools) and SmolLM2 135M
@@ -237,10 +237,12 @@ if [ -n "$PREVIOUS" ]; then
   start "$IMAGE" -e INFERENCE_MODELS=$MODEL -e INFERENCE_API_KEY="$KEY"
   wait_for running
   "$RUNTIME" exec $P-api inference status --format json | field last_start.engine
-  client "$KEY" $MODEL >/dev/null || fail "the new image does not answer on the old data"
+  "$RUNTIME" exec $P-api inference connect --format json | field ca_pem | cmp -s - "$WORK/ca.pem" || fail "the authority changed"
+  client "$SECOND" $MODEL >/dev/null || fail "the new image does not answer on the released image's data"
   start "$PREVIOUS" -e INFERENCE_MODELS=$MODEL -e INFERENCE_API_KEY="$KEY"
   wait_for running
-  echo "ok   the new image runs on the previous image's data, and the previous image on the new one's"
+  client "$SECOND" $MODEL >/dev/null || fail "the released image does not answer on the new image's data"
+  echo "ok   the new image runs on the released image's data and the released image on the new one's; keys and authority stay"
 fi
 
 step "the hosts the proxy was asked for (everything the service needed from outside)"

@@ -27,10 +27,10 @@ verifies all of it again, and creates the GitHub release with the changelog sect
 the image digests, the SBOM files, the model table and the OpsTend adapter manifests
 with the images pinned by tag and digest. Versions `0.x` are marked as pre-releases.
 
-3. When the release exists: write its image digests into
-   `integration/opstend/adapter*.yaml` and set `PREVIOUS` in
-   [check.yml](../.github/workflows/check.yml) to the new version, so that the checks try
-   the move between the released image and the one being built, both ways.
+3. When the release exists: copy its two adapter manifests (`opstend-adapter*.yaml`,
+   with the image digests) over `integration/opstend/adapter*.yaml`. The checks take the
+   released image from there and try the move between it and the image being built,
+   both ways, on the same data volumes.
 
 ## Checking a published image
 
