@@ -1,9 +1,13 @@
 schemaVersion: v0alpha1
 name: inference
 status: tested
+# Tested on real hardware (one machine, Vulkan): validate, plan, apply, status, health,
+# bench, models, key, connect, destroy. Tested in CI only (CPU, small models): upgrade,
+# certificate, backup, restore, and the container image ghcr.io/grethel-labs/inference
+# (docs/container.md; OpsTend adapter in integration/opstend/).
 capabilities:
-  implemented: [validate, plan, apply, status, health, bench, models, key, connect, destroy]
-  not_implemented: [upgrade, backup, restore]
+  implemented: [validate, plan, apply, upgrade, status, health, bench, models, key, connect, certificate, backup, restore, destroy]
+  not_implemented: []
 provides: [inference]
 api: openai-chat-completions
 dependencies: []

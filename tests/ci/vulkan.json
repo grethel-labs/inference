@@ -1,0 +1,21 @@
+{
+  "service": "inference",
+  "models": [
+    {
+      "id": "smollm2-135m-q3",
+      "license": "apache-2.0",
+      "tools": false,
+      "default": true,
+      "model": {
+        "url": "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q3_K_M.gguf",
+        "sha256": "0b431be309b25c9496463b3362d89a7156c44cdd899ee64f1390f11a059188ef",
+        "size": 93510496
+      },
+      "options": {
+        "ctx-size": 4096,
+        "parallel": 1,
+        "n-gpu-layers": 4
+      }
+    }
+  ]
+}

@@ -46,8 +46,6 @@ cleanup; mkdir -p "$WORK"
 # The orchestrator's floor for every container.
 FLOOR=(--cap-drop=ALL --security-opt=no-new-privileges --read-only "--tmpfs=/tmp:rw,size=64m"
        --cpus=2 --memory=2g --pids-limit=1024)
-EXTRA=()
-[ "$VARIANT" = vulkan ] && EXTRA=(-e INFERENCE_VULKAN_DEVICES=0)  # Mesa's software device: there is no GPU here
 
 start() {  # start IMAGE [more options…]
   local image=$1; shift
@@ -56,7 +54,7 @@ start() {  # start IMAGE [more options…]
     -v $P-models:/data/models -v $P-state:/data/state \
     -e HTTPS_PROXY=http://egress:3128 -e https_proxy=http://egress:3128 \
     -e HTTP_PROXY=http://egress:3128 -e http_proxy=http://egress:3128 -e NO_PROXY=localhost,127.0.0.1 \
-    -e INFERENCE_NAMES=api -e INFERENCE_CLIENT=opstend "${EXTRA[@]}" "$@" "$image" >/dev/null
+    -e INFERENCE_NAMES=api -e INFERENCE_CLIENT=opstend "$@" "$image" >/dev/null
 }
 
 wait_for() {  # wait_for RESULT [seconds]: the result of the last start, as `status` tells it
@@ -80,6 +78,10 @@ client() {  # client KEY MODEL: a client in the same network, with only what `co
 }
 
 inside() { "$RUNTIME" exec $P-api python3 -c "$1"; }
+
+log() {  # log [options…]: the service's log into $WORK/log (a pipe into grep -q would end early)
+  "$RUNTIME" logs "$@" $P-api > "$WORK/log" 2>&1 || true
+}
 
 step "a network without a way out, and a proxy that allows the model source only"
 "$RUNTIME" network create --internal $P-sealed >/dev/null
@@ -109,18 +111,15 @@ done
 step "first start: a model from the table, the key as a secret from the orchestrator"
 start "$IMAGE" -e INFERENCE_MODELS=$MODEL -e INFERENCE_API_KEY="$KEY"
 wait_for running
-"$RUNTIME" logs $P-api 2>&1 | grep -q "downloading https://huggingface.co/" || fail "no download in the log"
+log; grep -q "downloading https://huggingface.co/" "$WORK/log" || fail "no download in the log"
 [ "$("$RUNTIME" exec $P-api id -u)" = 10001 ] || fail "it runs as $("$RUNTIME" exec $P-api id -u), not as 10001"
 "$RUNTIME" exec $P-api sh -c 'touch /app/x 2>/dev/null' && fail "the root filesystem is writable"
 "$RUNTIME" exec $P-api inference connect --format json > "$WORK/connect.json"
 field ca_pem < "$WORK/connect.json" > "$WORK/ca.pem"
 [ "$(field url < "$WORK/connect.json")" = "https://api:9444/v1" ] || fail "connect shows $(field url < "$WORK/connect.json")"
 [ "$(field api_key < "$WORK/connect.json")" = null ] || fail "connect shows a key nobody asked for"
-"$RUNTIME" logs $P-api 2>&1 | grep -q "$KEY" && fail "the key is in the log"
+log; grep -q "$KEY" "$WORK/log" && fail "the key is in the log"
 client "$KEY" $MODEL
-if [ "$VARIANT" = vulkan ]; then
-  "$RUNTIME" logs $P-api 2>&1 | grep -i -m1 "llvmpipe" || fail "the Vulkan device was not used"
-fi
 
 step "sealed in: no way out but the proxy, and the server does not know the proxy"
 inside 'import urllib.request as u
@@ -138,7 +137,7 @@ except OSError as e:
 else:
     raise SystemExit("FAIL the proxy let another host through")'
 inside 'import pathlib
-found = [p for p in pathlib.Path("/proc").glob("[0-9]*") if b"llama-server" in (p / "cmdline").read_bytes()]
+found = [p for p in pathlib.Path("/proc").glob("[0-9]*") if (p / "cmdline").read_bytes().split(b"\0")[0].endswith(b"/llama-server")]
 assert found, "no llama-server process"
 for p in found:
     env = (p / "environ").read_bytes().lower()
@@ -154,7 +153,7 @@ step "a restart downloads nothing"
 "$RUNTIME" restart $P-api >/dev/null
 sleep 2
 wait_for running
-"$RUNTIME" logs --since 20s $P-api 2>&1 | grep -q "downloading" && fail "it downloaded again"
+log --since 20s; grep -q "downloading" "$WORK/log" && fail "it downloaded again"
 echo "ok"
 
 step "a certificate close to its end is renewed at start; a client with the old authority keeps working"
@@ -208,6 +207,20 @@ start "$IMAGE" -v "$HERE/tests/ci/model-b.json:/config/inference.json:ro"
 wait_for running
 client "$SECOND" smollm2-135m-q3 >/dev/null || fail "a restored key or the restored authority does not work"
 echo "ok   a key made before the backup works with the authority from before the backup"
+
+if [ "$VARIANT" = vulkan ]; then
+  # Everything above ran on the CPU: llama.cpp's Vulkan build takes only real GPUs unless
+  # told otherwise, and this machine has none. Here it is told to use Mesa's software
+  # device for four layers: slow, but it shows that the backend loads and computes.
+  step "the Vulkan backend computes: four layers on Mesa's software device"
+  start "$IMAGE" -v "$HERE/tests/ci/vulkan.json:/config/inference.json:ro" -e INFERENCE_API_KEY="$KEY" \
+    -e INFERENCE_VULKAN_DEVICES=0
+  wait_for running 900
+  log
+  grep -i -m1 "ggml_vulkan.*llvmpipe" "$WORK/log" || fail "llama.cpp did not find the software device"
+  grep -m1 "offloaded 4/" "$WORK/log" || fail "no layers were given to the Vulkan device"
+  client "$KEY" smollm2-135m-q3
+fi
 
 if [ -n "$PREVIOUS" ]; then
   step "upgrade from $PREVIOUS on the same volumes, and back"
