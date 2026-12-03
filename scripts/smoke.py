@@ -7,8 +7,9 @@ installation; it needs only Python.
 
 Exit code 0 only if every check passed. What it proves and what it does not:
 a completion and a tool call come back through TLS and a key, and a wrong key is
-refused. A tool call here is forced by the request (`tool_choice: required`), so it
-says the path works, not that the model decides well.
+refused. The tool call is asked for by the request (`tool_choice: required`, and a
+system message that says to use the tool) and tried up to three times, so it says the
+path works, not that the model decides well.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ TOOL = {
     "type": "function",
     "function": {
         "name": "get_system",
-        "description": "One machine in detail.",
+        "description": "Look up one machine: its memory, processors and disks.",
         "parameters": {
             "type": "object",
             "properties": {"id": {"type": "string", "description": "The machine's id."}},
@@ -114,18 +115,26 @@ def main() -> int:
     check("it counts tokens", (answer.get("usage") or {}).get("completion_tokens", 0) > 0, answer.get("usage"))
 
     if not args.no_tool_call:
-        status, body = client.call(
-            "/v1/chat/completions",
-            {"model": args.model, "messages": [{"role": "user", "content": "How much memory does the machine linux:alpha have?"}],
-             "tools": [TOOL], "tool_choice": "required", "max_tokens": 120, "temperature": 0},
-        )  # fmt: skip
-        calls = ((json.loads(body).get("choices") or [{}])[0].get("message", {}).get("tool_calls") or []) if status == 200 else []
-        try:
-            arguments = json.loads(calls[0]["function"]["arguments"])
-            called = calls[0]["function"]["name"] == "get_system" and isinstance(arguments.get("id"), str)
-        except (IndexError, KeyError, ValueError, AttributeError):
-            called = False
-        check("a tool call comes back with the tool's name and valid arguments", called, body)
+        # The request allows text before the call, and a very small model sometimes only
+        # writes text. Up to three tries; the first without chance, the others with.
+        called, tries = False, 0
+        while not called and tries < 3:
+            status, body = client.call(
+                "/v1/chat/completions",
+                {"model": args.model, "messages": [
+                    {"role": "system", "content": "You know nothing about the machines. Call get_system to look one up."},
+                    {"role": "user", "content": "How much memory does the machine linux:alpha have?"}],
+                 "tools": [TOOL], "tool_choice": "required", "max_tokens": 200,
+                 "temperature": 0.7 if tries else 0, "seed": tries},
+            )  # fmt: skip
+            tries += 1
+            try:
+                calls = json.loads(body)["choices"][0]["message"]["tool_calls"]
+                arguments = json.loads(calls[0]["function"]["arguments"])
+                called = status == 200 and calls[0]["function"]["name"] == "get_system" and isinstance(arguments.get("id"), str)
+            except (IndexError, KeyError, ValueError, TypeError, AttributeError):
+                called = False
+        check(f"a tool call comes back with the tool's name and valid arguments (try {tries})", called, body)
 
     status, body = client.call(
         "/v1/chat/completions",
