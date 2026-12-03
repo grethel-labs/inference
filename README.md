@@ -51,15 +51,15 @@ host installation):
 Gemma was fully in GPU memory and is still slow on this engine and GPU; without its
 draft head it wrote 8.6 tokens/s. Qwen is the default for that reason.
 
-The CPU image in CI, on a GitHub-hosted runner with 4 CPU threads, 3 December 2026
-(llama.cpp b12359), `inference bench`:
+The CPU image in CI, on GitHub-hosted runners with 4 CPU threads, 3 December 2026
+(llama.cpp b12359), `inference bench`, two runs:
 
 | Model | Reads a prompt | Writes | Next turn (9k tokens cached) | Tool call and answer |
 | --- | --- | --- | --- | --- |
-| Qwen3.5 4B, Q4_K_M | 53 tokens/s | 8.5 tokens/s | 17 s | 4.3 s, correct |
+| Qwen3.5 4B, Q4_K_M | 36 and 53 tokens/s | 6.8 and 8.5 tokens/s | 24 and 17 s | 5.3 and 4.3 s, correct |
 
-With the quantised KV cache the same model read and wrote half as fast on the CPU, so
-its entry in the model table leaves that option out.
+The one run with the quantised KV cache read 25 and wrote 4.5 tokens/s, so this model's
+entry in the model table leaves that option out. Runners differ; these are not exact.
 
 ## Run it as a container
 
