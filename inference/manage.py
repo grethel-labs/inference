@@ -91,17 +91,47 @@ def _api(config: Config, paths: Paths) -> Api:
     return Api(config.port, paths.tls.trust(), known[keys.OWN], local_address(config))
 
 
-def _restart(args: argparse.Namespace) -> str:
-    """Make the server read keys and certificate again. Returns what happened."""
+RESTART_SECONDS = 120
+
+
+def _restart(config: Config, args: argparse.Namespace) -> str:
+    """Make the server read keys and certificate again, and wait until it answers, so
+    that a key printed by this command works when the command returns. Returns what
+    happened.
+    """
     paths = _paths(args)
     if not paths.container:
-        host.systemctl("restart", "inference.service", check=False)
-        return "restarted"
+        if host.systemctl("restart", "inference.service", check=False).returncode != 0:
+            return "not running: run apply"
+    else:
+        reloads = getattr(paths, "reloads")
+        seen = _text(reloads)
+        try:
+            os.kill(int(getattr(paths, "pid").read_text()), signal.SIGHUP)
+        except (OSError, ValueError):
+            return "restart the container to use it"
+        for _ in range(RESTART_SECONDS * 5):  # the supervisor looks once a second
+            if _text(reloads) != seen:
+                break
+            time.sleep(0.2)
+        else:
+            return "asked for a restart; it has not happened yet"
     try:
-        os.kill(int(getattr(paths, "pid").read_text()), signal.SIGHUP)
-    except (OSError, ValueError):
-        return "restart the container to use it"
-    return "restarted"
+        api = _api(config, paths)
+    except RuntimeError:
+        return "restarted"
+    for _ in range(RESTART_SECONDS):
+        if api.healthy():
+            return "restarted"
+        time.sleep(1)
+    return "restarted; the API does not answer yet"
+
+
+def _text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
 
 
 def _wait_healthy(api: Api, failed: Callable[[], bool], seconds: int = 600) -> None:
@@ -339,16 +369,16 @@ def models(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def key(_config: Config, args: argparse.Namespace) -> dict[str, Any]:
+def key(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     paths = _paths(args)
     if args.add:
         value = keys.add(paths.keys, args.add)
-        return {"result": "added", "client": args.add, "api_key": value, "server": _restart(args)}
+        return {"result": "added", "client": args.add, "api_key": value, "server": _restart(config, args)}
     if args.revoke:
         if args.revoke == keys.OWN:
             raise ValueError("the service's own key stays")
         keys.revoke(paths.keys, args.revoke)
-        return {"result": "revoked", "client": args.revoke, "server": _restart(args)}
+        return {"result": "revoked", "client": args.revoke, "server": _restart(config, args)}
     return {"result": "listed", "clients": sorted(keys.read(paths.keys))}
 
 
@@ -380,7 +410,7 @@ def connect(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     known = keys.read(paths.keys)
     if args.client not in known:
         known[args.client] = keys.add(paths.keys, args.client)
-        _restart(args)
+        _restart(config, args)
     return connection(config, paths, args.client, known[args.client])
 
 
@@ -399,7 +429,7 @@ def certificate(config: Config, args: argparse.Namespace) -> dict[str, Any]:
         changed = certs.ensure(paths.tls, names, renew=bool(args.renew))
     found: dict[str, Any] = {"result": "certificate", **certs.describe(paths.tls)}
     if changed:
-        found.update(result="renewed", changed=changed, server=_restart(args))
+        found.update(result="renewed", changed=changed, server=_restart(config, args))
         if "authority" in changed:
             found["note"] = "a new certificate authority: give clients the ca_pem that connect shows"
     return found
@@ -417,7 +447,7 @@ def backup(_config: Config, args: argparse.Namespace) -> dict[str, Any]:
     return {"result": "saved", "to": args.to, "files": held, "note": "holds the keys: keep it private"}
 
 
-def restore(_config: Config, args: argparse.Namespace) -> dict[str, Any]:
+def restore(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     paths = _paths(args)
     if not args.source:
         raise ValueError("restore needs --from FILE (or - for standard input)")
@@ -426,7 +456,7 @@ def restore(_config: Config, args: argparse.Namespace) -> dict[str, Any]:
     else:
         with Path(args.source).open("rb") as source:
             held = archive.restore(source, paths.etc)
-    return {"result": "restored", "files": held, "server": _restart(args)}
+    return {"result": "restored", "files": held, "server": _restart(config, args)}
 
 
 def destroy(_config: Config, args: argparse.Namespace) -> dict[str, Any]:

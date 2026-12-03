@@ -66,6 +66,7 @@ class ContainerPaths(Paths):
         self.run = run
         self.presets = run / "models.ini"
         self.pid = run / "supervisor.pid"
+        self.reloads = run / "reloads"  # counts the restarts a command asked for
         self.given = Store(run / "given")  # a certificate somebody else provides
         self.cache = self.models / ".cache"
 

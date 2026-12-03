@@ -32,7 +32,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [qwen3-0.6b, qwen3.5-4b]
+        include:
+          # The measurement reads a prompt of about 9,000 tokens; the small model's
+          # window in the table is shorter than that.
+          - {model: qwen3-0.6b, context: "16384"}
+          - {model: qwen3.5-4b, context: ""}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,15 +53,18 @@ jobs:
       - name: Download, start, health with a tool call, measure
         env:
           MODEL: ${{ matrix.model }}
+          CONTEXT: ${{ matrix.context }}
+        shell: bash -euo pipefail {0}
         run: |
           nproc; free -m | sed -n 2p
           docker run -d --name api --read-only --tmpfs /tmp:rw,size=64m --cap-drop=ALL \
-            -e INFERENCE_MODELS="$MODEL" -e INFERENCE_START_SECONDS=2400 inference:ci
+            -e INFERENCE_MODELS="$MODEL" -e INFERENCE_CONTEXT="$CONTEXT" -e INFERENCE_START_SECONDS=2400 inference:ci
           for _ in $(seq 2400); do
             [ "$(docker inspect -f '{{.State.Running}}' api)" = true ] || { docker logs --tail 80 api; exit 1; }
             docker exec api inference status --format json 2>/dev/null | grep -q '"result": "running"' && break
             sleep 1
           done
           docker exec api inference health --format json
-          docker exec api inference bench --format json | python3 -m json.tool
+          docker exec api inference bench --format json > bench.json || { cat bench.json; exit 1; }
+          python3 -m json.tool bench.json
           docker stats --no-stream --format 'memory in use with the model loaded: {{.MemUsage}}' api
