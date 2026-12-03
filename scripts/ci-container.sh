@@ -217,7 +217,9 @@ if [ "$VARIANT" = vulkan ]; then
     -e INFERENCE_VULKAN_DEVICES=0
   wait_for running 900
   log
-  { grep -i "vulkan\|offload" "$WORK/log" || true; } | cut -c1-200 | sed -n 1,40p
+  "$RUNTIME" exec -e GGML_VK_VISIBLE_DEVICES=0 $P-api /opt/inference/current/llama-server --list-devices 2>&1 \
+    | tee "$WORK/devices" | cut -c1-200
+  { grep -i "vulkan\|vk\|offload\|gpu\|device\|backend\|layer" "$WORK/log" || true; } | cut -c1-220 | sed -n 1,60p
   grep -i -q "llvmpipe" "$WORK/log" || fail "llama.cpp did not find the software device"
   grep -q "offloaded 4/" "$WORK/log" || fail "no layers were given to the Vulkan device"
   client "$KEY" smollm2-135m-q3
