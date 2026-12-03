@@ -101,7 +101,7 @@ Hosts needed, port 443, only for downloads:
 | Host | For |
 | --- | --- |
 | `huggingface.co` | every model of the table: the file's address, which redirects |
-| `*.hf.co` | Hugging Face's storage, where the redirect leads (seen in CI: `us.gcp.cdn.hf.co` and `us.aws.cdn.hf.co`; it depends on the region and on Hugging Face) |
+| `*.hf.co` | Hugging Face's storage, where the redirect leads (seen in CI: `us.aws.cdn.hf.co`; the name depends on the region and on Hugging Face) |
 
 A configuration file that names other `url`s needs their hosts instead. After the models
 are there, the container needs no outbound connection at all.
