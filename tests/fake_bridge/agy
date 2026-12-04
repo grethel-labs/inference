@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""A stand-in for Google's Antigravity CLI, for the bridge's tests: `models`, headless
+`-p` with JSON output, and an interactive sign-in that, on a terminal, offers a menu,
+shows a sign-in address and reads the code back. The sign-in is a file in $HOME. No network.
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+home = Path(os.environ["HOME"])
+signed = home / ".config" / "fake-agy" / "token"
+args = sys.argv[1:]
+
+if args[:1] == ["models"]:
+    if not signed.exists():
+        print("Error: authentication required. Run agy to sign in.", file=sys.stderr)
+        sys.exit(1)
+    print("Available models:")
+    print("  gemini-4-hydrogen-medium   (default)")
+    print("  gemini-4-flash-low")
+    sys.exit(0)
+if "-p" in args:
+    if not signed.exists():
+        print(json.dumps({"status": "ERROR", "error": "authentication required", "response": ""}))
+        sys.exit(1)
+    model = args[args.index("--model") + 1] if "--model" in args else "default"
+    settings = json.loads(args[args.index("--settings") + 1])
+    (home / "last-run.json").write_text(json.dumps({"argv": args, "env": sorted(os.environ)}))
+    print(json.dumps({"conversation_id": "c1", "status": "SUCCESS", "response": f"OK from fake agy ({model})",
+                      "settings_seen": settings}))
+    sys.exit(0)
+if not args:
+    if not sys.stdin.isatty():
+        print("authentication required", file=sys.stderr)
+        sys.exit(1)
+    print("\x1b[1mSign in to Antigravity\x1b[0m\r\n> Google OAuth\r\n  Use a Google Cloud project\r\n", flush=True)
+    sys.stdin.readline()
+    if not os.environ.get("SSH_CONNECTION"):
+        print("would open a browser", flush=True)
+        sys.exit(3)
+    print("Open this address in a browser:\r\n\x1b[4mhttps://accounts.google.com/o/oauth2/v2/auth?client_id=fake"
+          "&redirect_uri=http%3A%2F%2Flocalhost%3A8085&state=xyz\x1b[0m\r\nPaste the code here: ", end="", flush=True)
+    code = sys.stdin.readline().strip()
+    if code != "GOOD-CODE":
+        print("\r\nThat code is not valid.", flush=True)
+        sys.exit(1)
+    signed.parent.mkdir(parents=True, exist_ok=True)
+    signed.write_text("token")
+    print("\r\nSigned in.", flush=True)
+    sys.exit(0)
+print(f"fake agy: unknown arguments {args}", file=sys.stderr)
+sys.exit(2)
