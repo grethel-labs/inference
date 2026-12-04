@@ -9,7 +9,8 @@ paths and volumes and the OpsTend adapters' settings. [interfaces.md](interfaces
 lists all of it, says what is stable and how a deprecation is announced
 (["Compatibility"](interfaces.md#compatibility)); `tests/contract.json` pins it.
 
-- While the version is `0.x`, any release may change these; the changelog says so.
+- Before 1.0.0 any release could change these; from 1.0.0 on the rules of
+  [interfaces.md](interfaces.md#compatibility) apply.
 - The llama.cpp build in the image and the entries of the model table are content, not
   interface: a release of any size may change them. The changelog names the build.
 - The changelog's section of a release lists what was added and changed, and under

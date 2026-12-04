@@ -4,7 +4,8 @@ A local model API for the fleet: language models on your own hardware, behind on
 **OpenAI-compatible** API, fast, with models that are easy to switch. OpsTend's assistant
 Zorec uses it; any program that speaks the OpenAI chat API can.
 
-**Status: pre-release (0.x).** Two ways to run it:
+**Status: 1.0.** What stays stable within 1.x, and how a change is announced:
+[docs/interfaces.md](docs/interfaces.md#compatibility). Two ways to run it:
 
 - **On a host** (`bin/service`, Debian with systemd): tested on one AMD Strix Halo machine
   (Radeon 8060S, Vulkan), in a Debian 13 container. That is where the measurements below

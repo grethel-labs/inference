@@ -1,7 +1,18 @@
 # Changelog
 
-Versions follow [docs/releasing.md](docs/releasing.md). While the version is `0.x`, any
-release may change the configuration, the commands or the container's interface.
+Versions follow [docs/releasing.md](docs/releasing.md). From 1.0.0 on, what
+[docs/interfaces.md](docs/interfaces.md) names stays compatible within a major version;
+a deprecation is listed under **Deprecated**, a removal (only in a major version) under
+**Removed**. Before 1.0.0, any release could change the configuration, the commands or
+the container's interface.
+
+## 1.0.0 (2026-12-04)
+
+The first stable release: the code of 0.3.0, after it was tried on a node run by
+OpsTend. From here on the interface in [docs/interfaces.md](docs/interfaces.md) is
+stable within 1.x (`tests/contract.json` pins it); nothing in it changed since 0.3.0.
+
+- The images are released as full releases, no longer as pre-releases.
 
 ## 0.3.0 (2026-12-04)
 
