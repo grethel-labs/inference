@@ -69,6 +69,7 @@ def main() -> int:
     parser.add_argument("--model", required=True)
     parser.add_argument("--wait", type=int, default=0, help="seconds to wait for the API to answer")
     parser.add_argument("--no-tool-call", action="store_true", help="for a model whose chat template knows no tools")
+    parser.add_argument("--gateway", action="store_true", help="the gateway in front of the engine: it has no metrics")
     args = parser.parse_args()
     client = Client(args.url, args.ca, args.key)
     failed: list[str] = []
@@ -144,18 +145,28 @@ def main() -> int:
     check("streaming sends events and ends", status == 200 and len(events) > 1 and events[-1] == "data: [DONE]", body[-300:])
 
     # llama.cpp's own metrics, behind the key. `autoload=false`: asking must not load a model.
-    status, body = client.call(f"/metrics?model={args.model}&autoload=false")
-    check("metrics with the key", status == 200 and b"llamacpp:" in body, (status, body[:200]))
-    status, body = client.call(f"/metrics?model={args.model}&autoload=false", key=None)
-    check("no metrics without a key", status == 401, status)
+    if args.gateway:
+        status, body = client.call(f"/metrics?model={args.model}&autoload=false", key=None)
+        check("the gateway shows no metrics", status != 200, status)
+    else:
+        status, body = client.call(f"/metrics?model={args.model}&autoload=false")
+        check("metrics with the key", status == 200 and b"llamacpp:" in body, (status, body[:200]))
+        status, body = client.call(f"/metrics?model={args.model}&autoload=false", key=None)
+        check("no metrics without a key", status == 401, status)
 
     # What stays shut: other people's prompts, changing the server, the web UI.
     status, _ = client.call(f"/slots?model={args.model}")
     check("slots are not shown", status != 200, status)
     status, _ = client.call(f"/props?model={args.model}", {"chat_template": "x"})
     check("properties cannot be changed", status != 200, status)
-    status, body = client.call("/", key=None)
-    check("there is no web UI", status != 200 or b"<html" not in body.lower(), status)
+    if args.gateway:  # its management page is meant to be there, behind the admin password
+        status, _ = client.call("/admin/v1/status", key=None)
+        check("the management API needs the admin password, not nothing", status == 401, status)
+        status, _ = client.call("/admin/v1/status")
+        check("the management API needs the admin password, not the client's key", status == 401, status)
+    else:
+        status, body = client.call("/", key=None)
+        check("there is no web UI", status != 200 or b"<html" not in body.lower(), status)
 
     # A key holder asks the server to download a model: it must not get one.
     before = sorted(listed)

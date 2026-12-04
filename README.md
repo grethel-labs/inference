@@ -15,6 +15,12 @@ Zorec uses it; any program that speaks the OpenAI chat API can.
 
 Not tried at all: ROCm, CUDA, NVIDIA or Intel GPUs.
 
+Beside it, the **gateway** (`ghcr.io/grethel-labs/inference-gateway`): one API and a
+management page for local models, the owner's subscriptions (ChatGPT through Codex,
+Gemini through Google's Antigravity CLI, Ollama) and cloud APIs with a key.
+[docs/gateway.md](docs/gateway.md). Tried in CI with the engine; not tried with a real
+subscription or cloud account.
+
 ## What it is
 
 - **Engine:** [llama.cpp](https://github.com/ggml-org/llama.cpp)'s server in *router
@@ -34,6 +40,10 @@ Not tried at all: ROCm, CUDA, NVIDIA or Intel GPUs.
   and web UI are never turned on.
 - **Checked downloads:** engine and models from a fixed release or revision, with their
   size and SHA-256. Anything else is deleted, not used.
+- **Checked model files:** only GGUF; the header is read by range requests before the
+  download, the whole file is checked in quarantine before the engine may read it, and
+  the engine uses reviewed chat templates, never the one inside a file.
+  [docs/model-files.md](docs/model-files.md) says what this finds and what it does not.
 - **Certificates that renew themselves:** a small certificate authority of the
   installation signs the server certificate. Clients trust the authority, so renewal
   does not touch them.
@@ -97,8 +107,10 @@ when something changed. Keys: `key --add NAME`, `key --revoke NAME`, `key --list
 ### Adding a model
 
 Add an entry to `models` with the file's `url` at a fixed revision (`/resolve/<commit>/`),
-its `size` and `sha256` (Hugging Face shows both), and options from the allowlist, then
-run `upgrade`. Two entries may share one file with different options; the example has
+its `size` and `sha256` (Hugging Face shows both), its reviewed chat `template` (one of
+[templates/](templates/index.json); `chatml` is a generic one), and options from the
+allowlist, then run `upgrade`. The file is checked before it is used
+([docs/model-files.md](docs/model-files.md)). Two entries may share one file with different options; the example has
 Qwen with and without thinking.
 
 `reasoning: off` keeps a model from thinking before it answers: agents that call tools are

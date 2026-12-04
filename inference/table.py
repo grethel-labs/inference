@@ -6,18 +6,19 @@ and checks it and turns entries into configuration.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 from inference.config import MODEL_ID, SHA256, Invalid, options
 
 TABLE = Path(__file__).resolve().parents[1] / "models" / "table.json"
-SOURCE = "https://huggingface.co"
+SOURCE = os.environ.get("INFERENCE_HUB", "https://huggingface.co").rstrip("/")  # another only in tests
 REQUIRED = {
     "id", "name", "purpose", "repository", "revision", "file", "size", "sha256", "license",
-    "context", "context_max", "needs", "tools", "checked",
+    "context", "context_max", "needs", "tools", "checked", "template",
 }  # fmt: skip
-OPTIONAL = {"options", "draft", "note"}
+OPTIONAL = {"options", "draft", "note", "accept_template"}
 
 
 def url(repository: str, revision: str, file: str) -> str:
@@ -72,6 +73,8 @@ def model(entry: dict[str, Any], default: bool = False, context: int | None = No
         "id": entry["id"],
         "license": entry["license"],
         "tools": entry["tools"],
+        "template": entry["template"],
+        **({"accept_template": entry["accept_template"]} if entry.get("accept_template") else {}),
         "model": {
             "url": url(entry["repository"], entry["revision"], entry["file"]),
             "sha256": entry["sha256"],

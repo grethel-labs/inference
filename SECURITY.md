@@ -6,3 +6,36 @@ privately through
 with a redacted reproduction. Never post API keys in an issue.
 
 Released images are signed; [docs/releasing.md](docs/releasing.md) says how to check one.
+
+## Model files
+
+A model file is untrusted input: llama.cpp parses it in C++, and it carries a chat
+template that shapes every prompt. This service therefore:
+
+- uses **only GGUF**; pickle formats (`.bin`, `.pt`, `.pth`, `.ckpt`, …) are refused by
+  name, with the reason;
+- **pins** every file (commit, size, SHA-256), also files added on the gateway's page,
+  whose pins come from Hugging Face's API before anything is downloaded;
+- **reads the header by range requests before downloading**, with a bounded parser of its
+  own, and refuses a file whose data does not end exactly at its pinned size, whose
+  tensors leave the file or overlap, or whose shipped chat template shows commands,
+  addresses or trigger words;
+- **downloads into quarantine**, checks the whole file there (size, SHA-256, layout, zero
+  padding), and only then lets the engine see it; any failure deletes the file and
+  records the reason, shown in the management API and page;
+- **never uses the template inside a file**: the engine gets a reviewed template from
+  [templates/](templates/index.json), chosen per model;
+- keeps the engine without network and without tools, with llama.cpp pinned to one
+  checked build.
+
+What this does **not** find: weights trained to misbehave (a backdoor in the numbers),
+a flaw in llama.cpp's own reader (fixed by updating llama.cpp), data hidden inside
+tensors. ClamAV and gguf-radar are not used; the reasons, and every check with what it
+finds, are in [docs/model-files.md](docs/model-files.md).
+
+## Gateway
+
+The client's key opens only the model API, the admin password only the management API
+and page; keys of cloud connections are encrypted at rest and never shown again;
+sign-ins of the subscription tools stay in the gateway's state volume.
+[docs/gateway.md](docs/gateway.md) has the details, including what was not tried.

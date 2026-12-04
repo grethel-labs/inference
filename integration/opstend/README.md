@@ -72,6 +72,53 @@ Things OpsTend has to handle that the manifest cannot say:
   that OpsTend's own way back applies.
 - **An upgrade is a new image tag** on the same volumes; going back is the previous tag.
 
+## 1b. The AI gateway, as an application OpsTend installs
+
+The gateway ([docs/gateway.md](../../docs/gateway.md)) puts local models, the owner's
+subscriptions and cloud APIs behind one port. Three manifests:
+
+| Manifest | Services |
+| --- | --- |
+| [inference-gateway.yaml](inference-gateway.yaml) | gateway (port 9445 on the LAN) and engine on the CPU (internal only) |
+| [inference-gateway-vulkan.yaml](inference-gateway-vulkan.yaml) | the same with the Vulkan engine and a GPU |
+| [inference-gateway-remote.yaml](inference-gateway-remote.yaml) | the gateway alone: subscriptions and cloud, no local models |
+
+In the repository they name `:unreleased` images; a release carries them with both
+images pinned by tag and digest (`opstend-inference-gateway*.yaml`).
+
+- **Settings:** `names`, `local_model` (the engine's model at start; not called `model`,
+  see below), `context`, `default_scope`, `key_scope`, `subscriptions`, and four
+  generated secrets: `api_key` (clients), `admin_password` (management page and API),
+  `secret_key` (encrypts cloud keys), `engine_key` (between gateway and engine).
+- **Actions:** `connection` prints `{"api", "url", "ca_pem", "models"}` as above, with
+  ids such as `local:qwen3.5-4b` and `codex:gpt-…`; `sign-in-status`; `sign-in-codex`,
+  `-gemini`, `-ollama`; `sign-out-…`. Gemini's sign-in needs a code typed back: on the
+  management page at `https://ADDRESS:9445/ui/`.
+- **Egress:** the allowlist in the manifest (Hugging Face, OpenAI's sign-in and ChatGPT,
+  ollama.com, Google's sign-in and Gemini API hosts, GitHub's release download for
+  Google's CLI, and the cloud presets). Each host is commented there.
+
+**OpsTend uses explicit model ids** (`local:…`, `codex:…`): it chooses with what
+`GET /v1/models?scope=cloud` and `GET /admin/v1/models` say per model (class, backend,
+context, tools, loaded, size and memory, scores, flags). Aliases such as `local:high`
+are for other clients. An id that is gone answers 404 `model_not_found`.
+
+What OpsTend's model service (`model_service.py`, 0.36) meets here, checked against its
+code but **not tried with a running OpsTend**:
+
+- `contract()`: one LAN port (9445), every image by digest in a release's manifests, the
+  key setting `api_key` generated, every other required setting with a default or
+  generated. There is deliberately no setting named `model`: `connect()` would then
+  refuse a model the gateway names `local:…`. Without it, `connect()` takes the model the
+  `connection` action marks `default`.
+- `connect()` asks `GET /v1/models` without a scope: it gets the `default_scope` (local
+  by default). With `default_scope` `local` and no engine (the remote manifest) or before
+  anything is signed in, the list is empty and `connect()` fails until a subscription is
+  signed in or a cloud connection added.
+- A request with tools to `codex:` or `gemini:` answers 400 with `tools_unsupported`
+  and "tools" in the message: `_refuses_tools` in OpsTend's providers already matches it.
+- A cloud connection to a host outside the manifest's allowlist needs that host added.
+
 ## 2. By hand, to a service that already runs
 
 ```sh

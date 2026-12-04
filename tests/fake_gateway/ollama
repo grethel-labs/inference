@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""A stand-in for Ollama, for the gateway's tests: `ollama serve` with the endpoints the
+gateway uses (/api/version, /api/me, /api/signout, /v1/chat/completions with tools and
+streaming). The sign-in is the file $HOME/.ollama/signed-in. No network.
+"""
+
+import json
+import os
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+home = Path(os.environ["HOME"])
+signed = home / ".ollama" / "signed-in"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send(self, code, body, kind="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("content-type", kind)
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/api/version":
+            return self.send(200, {"version": "0.0.0-fake"})
+        return self.send(404, {"error": "not found"})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+        if self.path == "/api/me":
+            if signed.exists():
+                return self.send(200, {"name": "fake-user"})
+            return self.send(401, {"error": "unauthorized", "signin_url": "https://ollama.com/connect?name=fake&key=c3NoLWVkMjU1MTk"})
+        if self.path == "/api/signout":
+            signed.unlink(missing_ok=True)
+            return self.send(200, {})
+        if self.path == "/v1/chat/completions":
+            if not signed.exists():
+                return self.send(401, {"error": "unauthorized"})
+            if not body["model"].endswith((":cloud", "-cloud")):
+                return self.send(404, {"error": {"message": f"model {body['model']} not found"}})
+            if body.get("tools"):
+                message = {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": body["tools"][0]["function"]["name"], "arguments": "{}"}}]}
+            else:
+                message = {"role": "assistant", "content": f"OK from fake ollama ({body['model']})"}
+            if body.get("stream"):
+                chunks = [{"id": "x", "object": "chat.completion.chunk", "model": body["model"],
+                           "choices": [{"index": 0, "delta": {"content": part}, "finish_reason": None}]} for part in ("OK ", "streamed")]
+                data = b"".join(f"data: {json.dumps(c)}\n\n".encode() for c in chunks) + b"data: [DONE]\n\n"
+                return self.send(200, data, "text/event-stream")
+            time.sleep(float(os.environ.get("FAKE_OLLAMA_SLEEP", "0")))
+            return self.send(200, {"id": "x", "object": "chat.completion", "model": body["model"],
+                                   "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                                   "usage": {"prompt_tokens": 3, "completion_tokens": 4}})
+        return self.send(404, {"error": "not found"})
+
+
+if sys.argv[1:] == ["serve"]:
+    host, port = os.environ.get("OLLAMA_HOST", "127.0.0.1:11434").rsplit(":", 1)
+    if host != "127.0.0.1":
+        print("fake ollama: expected loopback", file=sys.stderr)
+        sys.exit(2)
+    ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
+print(f"fake ollama: unknown arguments {sys.argv[1:]}", file=sys.stderr)
+sys.exit(2)

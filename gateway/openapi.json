@@ -1,0 +1,1539 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "inference gateway",
+  "version": "1",
+  "description": "One OpenAI-compatible API for local models (the engine), subscription CLIs (Codex, Gemini through Google's Antigravity CLI, signed-in Ollama) and cloud APIs with a key. Model ids are SOURCE:MODEL; aliases are SCOPE:TIER and SOURCE:TIER with TIER high, medium or low. OpsTend calls models by their explicit ids and chooses by itself; other clients may use aliases. The model API takes the client key; the management API (/admin/v1) takes the admin password or the page's session, never the client key. See docs/gateway.md."
+ },
+ "servers": [
+  {
+   "url": "/"
+  }
+ ],
+ "components": {
+  "securitySchemes": {
+   "client": {
+    "type": "http",
+    "scheme": "bearer",
+    "description": "The client key (setting api_key)."
+   },
+   "admin": {
+    "type": "http",
+    "scheme": "bearer",
+    "description": "The admin password (setting admin_password)."
+   },
+   "session": {
+    "type": "apiKey",
+    "in": "cookie",
+    "name": "gw_session",
+    "description": "The page's session from POST /admin/v1/session. Requests other than GET also need the header X-Gateway-UI: 1."
+   }
+  },
+  "schemas": {
+   "Any": {
+    "type": "object"
+   },
+   "Error": {
+    "type": "object",
+    "properties": {
+     "error": {
+      "type": "object",
+      "properties": {
+       "message": {
+        "type": "string"
+       },
+       "type": {
+        "type": "string"
+       },
+       "param": {},
+       "code": {
+        "type": "string",
+        "description": "e.g. invalid_api_key, model_not_found, model_hidden, model_not_allowed, not_signed_in, tools_unsupported, alias_unresolved, quota_exhausted, busy, timeout, engine_untrusted"
+       }
+      }
+     }
+    }
+   },
+   "Scores": {
+    "type": "object",
+    "properties": {
+     "performance": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+     },
+     "price": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Higher is cheaper."
+     },
+     "price_performance": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+     }
+    }
+   },
+   "Model": {
+    "type": "object",
+    "required": [
+     "id",
+     "object",
+     "class",
+     "backend",
+     "tools",
+     "available"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "object": {
+      "const": "model"
+     },
+     "created": {
+      "type": "integer"
+     },
+     "owned_by": {
+      "type": "string"
+     },
+     "class": {
+      "enum": [
+       "local",
+       "subscription",
+       "cloud"
+      ]
+     },
+     "backend": {
+      "type": "string"
+     },
+     "tools": {
+      "type": "boolean",
+      "description": "Native tool calls. Subscription CLIs refuse tools with a 400."
+     },
+     "available": {
+      "type": "boolean"
+     },
+     "context_tokens": {
+      "type": "integer"
+     },
+     "loaded": {
+      "type": "boolean",
+      "description": "Local models: loaded in the engine now."
+     },
+     "size_bytes": {
+      "type": "integer",
+      "description": "Local models: the files on disk."
+     },
+     "memory_mb": {
+      "type": "integer",
+      "description": "Local models: memory to run it, from the model table."
+     },
+     "default": {
+      "type": "boolean"
+     },
+     "scores": {
+      "$ref": "#/components/schemas/Scores"
+     },
+     "in_aliases": {
+      "type": "boolean",
+      "description": "Explicit models: the administrator lets aliases choose it."
+     },
+     "visible": {
+      "type": "boolean",
+      "description": "Explicit models: listed and callable (hidden ones appear only in the management API)."
+     },
+     "alias": {
+      "type": "boolean",
+      "description": "An alias such as subscription:high."
+     },
+     "resolves_to": {
+      "type": "string",
+      "description": "Aliases: the model it stands for now."
+     },
+     "scored_by": {
+      "type": "string",
+      "description": "Management API only: table, heuristic or admin."
+     }
+    }
+   },
+   "ModelList": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "const": "list"
+     },
+     "scope": {
+      "type": "string"
+     },
+     "data": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Model"
+      }
+     }
+    }
+   },
+   "ModelSettings": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "performance": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "minimum": 0,
+      "maximum": 100
+     },
+     "price": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "minimum": 0,
+      "maximum": 100
+     },
+     "in_aliases": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "visible": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     }
+    },
+    "description": "null resets a value to the table's."
+   },
+   "Connection": {
+    "type": "object",
+    "required": [
+     "id",
+     "api_key"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,30}$"
+     },
+     "preset": {
+      "enum": [
+       "openai",
+       "anthropic",
+       "gemini",
+       "mistral",
+       "openrouter",
+       "ollama-cloud"
+      ]
+     },
+     "kind": {
+      "enum": [
+       "openai",
+       "anthropic",
+       "ollama-cloud"
+      ]
+     },
+     "base_url": {
+      "type": "string",
+      "format": "uri",
+      "description": "https only"
+     },
+     "api_key": {
+      "type": "string",
+      "writeOnly": true,
+      "description": "Kept encrypted; never returned."
+     },
+     "models": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Offer only these models of the provider."
+     },
+     "ca_pem": {
+      "type": "string",
+      "description": "An authority for a provider with its own certificate."
+     },
+     "label": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ "security": [
+  {
+   "client": []
+  }
+ ],
+ "paths": {
+  "/v1/models": {
+   "get": {
+    "summary": "Models and aliases in a scope",
+    "tags": [
+     "model API"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ModelList"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "scope",
+      "in": "query",
+      "schema": {
+       "enum": [
+        "local",
+        "subscription",
+        "cloud"
+       ]
+      },
+      "description": "The farthest class to list; it includes the nearer ones (local < subscription < cloud). The model API's default is GATEWAY_DEFAULT_SCOPE (local unless set); the management API's default is cloud. The model API never shows more than the key's scope (GATEWAY_KEY_SCOPE)."
+     }
+    ]
+   }
+  },
+  "/v1/chat/completions": {
+   "post": {
+    "summary": "An answer from the model or alias named",
+    "tags": [
+     "model API"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "description": "OpenAI's chat format. The header X-Model-Resolved and the answer's model field name the model that answered. stream: true gives server-sent events (one chunk for CLIs).",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "model",
+         "messages"
+        ],
+        "properties": {
+         "model": {
+          "type": "string"
+         },
+         "messages": {
+          "type": "array"
+         },
+         "stream": {
+          "type": "boolean"
+         },
+         "tools": {
+          "type": "array"
+         },
+         "max_tokens": {
+          "type": "integer"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/health": {
+   "get": {
+    "summary": "Up or not, without a key and without anything else: {\"status\": \"ok\"}",
+    "tags": [
+     "model API"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": []
+   }
+  },
+  "/admin/v1/openapi.json": {
+   "get": {
+    "summary": "This document",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": []
+   }
+  },
+  "/admin/v1/session": {
+   "post": {
+    "summary": "Sign in the page",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "password"
+        ],
+        "properties": {
+         "password": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": []
+   },
+   "delete": {
+    "summary": "Sign out the page",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/status": {
+   "get": {
+    "summary": "Version, scopes, engine, subscriptions and connections, each with errors and limits",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/health": {
+   "get": {
+    "summary": "The gateway answers",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/errors": {
+   "get": {
+    "summary": "The last errors (no keys, no prompts)",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/models": {
+   "get": {
+    "summary": "All models, hidden ones too, with where their scores came from",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "scope",
+      "in": "query",
+      "schema": {
+       "enum": [
+        "local",
+        "subscription",
+        "cloud"
+       ]
+      },
+      "description": "The farthest class to list; it includes the nearer ones (local < subscription < cloud). The model API's default is GATEWAY_DEFAULT_SCOPE (local unless set); the management API's default is cloud. The model API never shows more than the key's scope (GATEWAY_KEY_SCOPE)."
+     }
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/models/{id}/settings": {
+   "post": {
+    "summary": "Scores and flags of one model",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ModelSettings"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "A model id, e.g. local:qwen3.5-4b or codex:gpt-6.2-sol"
+     }
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/models/{id}/check": {
+   "post": {
+    "summary": "A four-token answer: ok, seconds and the error",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "A model id, e.g. local:qwen3.5-4b or codex:gpt-6.2-sol"
+     }
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/models/{id}/load": {
+   "post": {
+    "summary": "Load a local model (with one at a time, the other is unloaded)",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "A model id, e.g. local:qwen3.5-4b or codex:gpt-6.2-sol"
+     }
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/models/{id}/unload": {
+   "post": {
+    "summary": "Unload a local model",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "A model id, e.g. local:qwen3.5-4b or codex:gpt-6.2-sol"
+     }
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/engine/trust": {
+   "post": {
+    "summary": "Trust the engine's current certificate (after its state was reset)",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/subscriptions": {
+   "get": {
+    "summary": "Each subscription backend: signed in, account, errors, limit reached",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/subscriptions/{backend}/sign-in": {
+   "post": {
+    "summary": "Start signing in: an address, and for Codex a one-time code",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "backend",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "enum": [
+        "codex",
+        "gemini",
+        "ollama"
+       ]
+      }
+     }
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/subscriptions/{backend}/code": {
+   "post": {
+    "summary": "The code Google shows after signing in (gemini only)",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "code"
+        ],
+        "properties": {
+         "code": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "backend",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "enum": [
+        "codex",
+        "gemini",
+        "ollama"
+       ]
+      }
+     }
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/subscriptions/{backend}/sign-out": {
+   "post": {
+    "summary": "Sign out and delete the credentials",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "backend",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "enum": [
+        "codex",
+        "gemini",
+        "ollama"
+       ]
+      }
+     }
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/connections": {
+   "get": {
+    "summary": "Cloud connections, without keys",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   },
+   "post": {
+    "summary": "Add or replace a cloud connection",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Connection"
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/connections/presets": {
+   "get": {
+    "summary": "Known providers and their addresses",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/connections/{id}": {
+   "delete": {
+    "summary": "Remove a cloud connection and its key",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/local/models": {
+   "get": {
+    "summary": "The model table as the engine sees it: downloaded, offered, fits in memory, load state, download progress, the checks of each file (`checks`) and refused files (`refused`)",
+    "tags": [
+     "management"
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "Download a model of the table, or a GGUF file of Hugging Face, check it, then offer it; the engine restarts",
+    "tags": [
+     "management"
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "oneOf": [
+         {
+          "type": "object",
+          "required": [
+           "id"
+          ],
+          "properties": {
+           "id": {
+            "type": "string",
+            "description": "local:ID or ID of the model table"
+           }
+          }
+         },
+         {
+          "type": "object",
+          "required": [
+           "repository",
+           "file",
+           "template"
+          ],
+          "properties": {
+           "repository": {
+            "type": "string",
+            "description": "OWNER/NAME on Hugging Face"
+           },
+           "revision": {
+            "type": "string",
+            "description": "branch, tag or commit; pinned to its commit (default main)"
+           },
+           "file": {
+            "type": "string",
+            "description": "path of a .gguf file in the repository"
+           },
+           "template": {
+            "type": "string",
+            "description": "a reviewed chat template (GET /admin/v1/local/templates); the template inside the file is never used"
+           },
+           "id": {
+            "type": "string",
+            "description": "the new model's id (default: from the file name); it is served as local:ID"
+           },
+           "accept_template": {
+            "type": "array",
+            "items": {
+             "type": "string"
+            },
+            "description": "SHA-256 sums of shipped templates whose findings were looked at and accepted"
+           }
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "description": "Every file is checked before the engine may read it (docs/model-files.md): the GGUF header via range requests before the download, then in quarantine the size, SHA-256, layout, padding and chat templates. A file of Hugging Face is pinned first: its commit, size and SHA-256 from the Hub's API. Formats that run code when loaded (.bin, .pt, .pth, .ckpt, pickle) are refused with 400. Refusals show under `refused` and in `checks` of GET."
+   }
+  },
+  "/admin/v1/local/models/{id}": {
+   "delete": {
+    "summary": "Offer a downloaded model no longer and delete its files",
+    "tags": [
+     "management"
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/admin/v1/local/templates": {
+   "get": {
+    "summary": "The reviewed chat templates a model can be given",
+    "tags": [
+     "management"
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

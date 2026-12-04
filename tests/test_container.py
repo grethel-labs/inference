@@ -6,6 +6,7 @@ a real model are tried in CI with the built image.
 import hashlib
 import json
 import os
+import shutil
 import signal
 import socket
 import ssl
@@ -19,14 +20,18 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from inference import certs, container, keys, table  # noqa: E402
 from inference.config import Invalid  # noqa: E402
 
-GOOD_A = b"GGUF" + b"a" * 60
-GOOD_B = b"GGUF" + b"b" * 60
-BROKEN = b"this is not a model" + b"\0" * 45
+import ggufmake  # noqa: E402
+
+GOOD_A = ggufmake.make("a")
+GOOD_B = ggufmake.make("b")
+BROKEN = ggufmake.make("c", extra={"fake.fails_to_load": True})  # passes the checks, does not load
+NOT_GGUF = b"this is not a model" + b"\0" * 45
+TRAILING = ggufmake.make("d", trailing=b"MZ" + b"\x90" * 200)  # something hidden after the data
 KEY = "k" * 48
 
 
@@ -34,6 +39,7 @@ def entry(name, content, default=True):
     return {
         "id": name,
         "license": "apache-2.0",
+        "template": "chatml",
         "tools": False,
         "default": default,
         "model": {
@@ -103,7 +109,9 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(found.names, ["192.0.2.10"])
 
 
-class SupervisorTest(unittest.TestCase):
+class Running(unittest.TestCase):
+    """The container's process 1 in a temporary folder, and what tests ask it."""
+
     def setUp(self):
         self.top = Path(tempfile.mkdtemp())
         engine = self.top / "engine"
@@ -112,7 +120,7 @@ class SupervisorTest(unittest.TestCase):
         (engine / "engine.json").write_text(json.dumps(
             {"name": "llama.cpp", "build": "b1", "backend": "cpu", "arch": "x64", "sha256": "0" * 64}))
         (self.top / "data/models").mkdir(parents=True)
-        for content in (GOOD_A, GOOD_B, BROKEN):
+        for content in (GOOD_A, GOOD_B, BROKEN, NOT_GGUF, TRAILING):
             (self.top / "data/models" / (hashlib.sha256(content).hexdigest() + ".gguf")).write_bytes(content)
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -201,6 +209,8 @@ class SupervisorTest(unittest.TestCase):
     def served(self):
         return [m["id"] for m in self.call("/v1/models")["data"]]
 
+
+class SupervisorTest(Running):
     def test_first_start_serves_with_the_given_key_and_its_own_authority(self):
         self.start()
         self.assertEqual(self.served(), ["a"])
@@ -257,6 +267,27 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual(self.process.wait(30), 1)
         self.assertEqual(self.status()["result"], "failed")
 
+    def test_a_file_that_fails_the_checks_is_refused_removed_and_recorded(self):
+        self.start()
+        self.stop()
+        for name, content, why in (("d", TRAILING, "after the end of the model data"),
+                                   ("e", NOT_GGUF, "not a GGUF file")):  # fmt: skip
+            self.configure(entry(name, content))
+            self.start(wait="rolled_back")
+            self.assertIn(why, self.status()["reason"])
+            self.assertEqual(self.served(), ["a"])
+            self.stop()
+            sha = hashlib.sha256(content).hexdigest()
+            self.assertFalse((self.top / "data/models" / f"{sha}.gguf").exists(), name)
+            self.assertFalse(list((self.top / "data/models/.quarantine").iterdir()))
+            record = json.loads((self.top / "data/models/.screening.json").read_text())
+            self.assertEqual(record[sha]["result"], "refused")
+            self.assertIn(why, record[sha]["reason"])
+        record = json.loads((self.top / "data/models/.screening.json").read_text())
+        self.assertEqual(record[hashlib.sha256(GOOD_A).hexdigest()]["result"], "passed")
+        presets = (self.top / "run/models.ini").read_text()
+        self.assertIn(f"chat-template-file = {self.top}/data/state/templates/chatml.jinja", presets)
+
     def test_a_first_start_that_is_not_healthy_fails(self):
         self.configure(entry("c", BROKEN))
         self.start(wait="exit")
@@ -301,7 +332,7 @@ class SupervisorTest(unittest.TestCase):
         authority = (self.state / "ca.crt").read_bytes()
         self.stop()
         for file in self.state.iterdir():
-            file.unlink()
+            shutil.rmtree(file) if file.is_dir() else file.unlink()
         code, found = self.tool("restore", "--from", str(saved))
         self.assertEqual((code, found["server"]), (0, "restart the container to use it"))
         self.start()
@@ -312,7 +343,155 @@ class SupervisorTest(unittest.TestCase):
         self.start(INFERENCE_PRUNE="1")
         left = sorted(p.name for p in (self.top / "data/models").glob("*.gguf"))
         self.assertEqual(left, [hashlib.sha256(GOOD_A).hexdigest() + ".gguf"])
-        self.assertEqual(len(self.status()["removed"]), 2)
+        self.assertEqual(len(self.status()["removed"]), 4)
+
+
+
+class ControlTest(Running):
+    """The control API the gateway uses: the table, downloads and what is offered."""
+
+    def setUp(self):
+        super().setUp()
+        (self.top / "config.json").unlink()
+        del self.env["INFERENCE_CONFIG"]
+
+        def row(name, content, memory=1024, gpu=False):
+            return {"id": name, "name": name.upper(), "purpose": "chat", "repository": "example/models",
+                    "revision": "0" * 40, "file": f"{name}.gguf", "size": len(content),
+                    "sha256": hashlib.sha256(content).hexdigest(), "license": "apache-2.0", "context": 4096,
+                    "context_max": 8192, "needs": {"memory_mb": memory, "gpu": gpu}, "tools": False,
+                    "checked": "2026-11-01", "template": "chatml"}  # fmt: skip
+
+        rows = [row("a", GOOD_A), row("b", GOOD_B), row("huge", b"GGUF-huge", memory=10**9),
+                row("missing", ggufmake.make("not there"))]  # fmt: skip
+        (self.top / "table.json").write_text(json.dumps({"schema": 1, "models": rows}))
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.control_port = probe.getsockname()[1]
+        self.env.update({"INFERENCE_TABLE": str(self.top / "table.json"), "INFERENCE_MODELS": "a",
+                         "INFERENCE_CONTROL_PORT": str(self.control_port)})  # fmt: skip
+
+    def control(self, method, path="/control/v1/models", body=None, key=KEY):
+        context = ssl.create_default_context(cafile=str(self.trust))
+        request = urllib.request.Request(
+            f"https://127.0.0.1:{self.control_port}{path}", data=json.dumps(body).encode() if body else None,
+            headers={"authorization": f"Bearer {key}"}, method=method,
+        )  # fmt: skip
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+        try:
+            with opener.open(request, timeout=10) as answer:
+                return answer.status, json.loads(answer.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
+    def wait_for(self, wanted):
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            try:
+                if self.served() == wanted:
+                    return
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.2)
+        self.fail(f"not served: {wanted}")
+
+    def test_models_are_added_and_removed(self):
+        self.start()
+        self.assertEqual(self.control("GET", key="wrong" * 10)[0], 401)
+        status, found = self.control("GET")
+        listed = {m["id"]: m for m in found["models"]}
+        self.assertEqual((listed["a"]["offered"], listed["a"]["fixed"], listed["a"]["downloaded"]), (True, True, True))
+        self.assertEqual((listed["b"]["offered"], listed["b"]["downloaded"]), (False, True))
+        self.assertFalse(listed["huge"]["fits"])
+        self.assertEqual(listed["b"]["size_bytes"], len(GOOD_B))
+        # b's file is there already: checked, then offered after a restart of the engine.
+        self.assertEqual(self.control("POST", body={"id": "b"})[0], 202)
+        self.wait_for(["a", "b"])
+        self.assertEqual(json.loads((self.state / "added.json").read_text()), ["b"])
+        self.assertEqual(self.control("POST", body={"id": "nothing"})[0], 404)
+        self.assertEqual(self.control("POST", body={"id": "../x"})[0], 400)
+        self.assertEqual(self.control("DELETE", "/control/v1/models/a")[0], 409)  # set by INFERENCE_MODELS
+        # A download that cannot happen (no network here) fails and says so.
+        self.assertEqual(self.control("POST", body={"id": "missing"})[0], 202)
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            state = {m["id"]: m for m in self.control("GET")[1]["models"]}["missing"].get("download", {})
+            if state.get("state") == "failed":
+                break
+            time.sleep(0.2)
+        self.assertEqual(state["state"], "failed")
+        self.assertEqual(state["total"], len(ggufmake.make("not there")))
+        # Removed: no longer offered, and its file is gone.
+        self.assertEqual(self.control("DELETE", "/control/v1/models/b")[0], 200)
+        self.wait_for(["a"])
+        self.assertFalse((self.top / "data/models" / (hashlib.sha256(GOOD_B).hexdigest() + ".gguf")).exists())
+        self.assertEqual(self.stop(), 0)
+
+    def test_a_file_of_hugging_face_is_pinned_checked_and_offered(self):
+        import fake_hub
+
+        from inference import certs
+
+        store = certs.Store(self.top / "hub-tls")
+        certs.ensure(store, ["127.0.0.1"])
+        new, trailing = ggufmake.make("new"), ggufmake.make("trail", trailing=b"MZ" * 300)
+        hub = fake_hub.Hub(store.cert, store.key, {"owner/repo/new.gguf": new, "owner/repo/trail.gguf": trailing,
+                                                   "owner/repo/pytorch_model.bin": b"\x80\x04pickle"})  # fmt: skip
+        self.addCleanup(hub.close)
+        self.start(INFERENCE_HUB=hub.url, SSL_CERT_FILE=str(store.ca), NO_PROXY="127.0.0.1")
+        asked = {"repository": "owner/repo", "file": "pytorch_model.bin", "template": "chatml"}
+        status, found = self.control("POST", body=asked)
+        self.assertEqual(status, 400)
+        self.assertIn("pickle", found["error"])
+        self.assertEqual(self.control("POST", body={**asked, "file": "new.gguf", "template": "own"})[0], 400)
+        self.assertIn("chatml", [t["name"] for t in self.control("GET", "/control/v1/templates")[1]["templates"]])
+        status, found = self.control("POST", body={**asked, "file": "new.gguf", "id": "new"})
+        self.assertEqual(status, 202, found)
+        self.assertEqual(found["pinned"], {"revision": fake_hub.COMMIT, "sha256": hashlib.sha256(new).hexdigest(),
+                                           "size": len(new)})  # fmt: skip
+        self.wait_for(["a", "new"])
+        listed = {m["id"]: m for m in self.control("GET")[1]["models"]}
+        self.assertTrue(listed["new"]["custom"])
+        self.assertEqual(listed["new"]["checks"]["result"], "passed")
+        self.assertEqual(listed["new"]["checks"]["before"]["hugging_face_scan"]["status"], "safe")
+        kept = json.loads((self.state / "custom.json").read_text())
+        self.assertEqual((kept["new"]["revision"], kept["new"]["size"]), (fake_hub.COMMIT, len(new)))
+        # Refused before its download: no request without a range, nothing kept, the reason shown.
+        self.assertEqual(self.control("POST", body={**asked, "file": "trail.gguf", "id": "trail"})[0], 202)
+        end = time.monotonic() + 30
+        while time.monotonic() < end and "trail" not in self.control("GET")[1]["refused"]:
+            time.sleep(0.2)
+        self.assertIn("after the end of the model data", self.control("GET")[1]["refused"]["trail"]["error"])
+        self.assertTrue(all(hub.downloads("trail.gguf")))
+        self.assertFalse((self.top / "data/models" / (hashlib.sha256(trailing).hexdigest() + ".gguf")).exists())
+        self.stop()
+        self.start(INFERENCE_HUB=hub.url, SSL_CERT_FILE=str(store.ca), NO_PROXY="127.0.0.1")  # kept across a restart
+        self.wait_for(["a", "new"])
+        self.assertEqual(self.control("DELETE", "/control/v1/models/new")[0], 200)
+        self.wait_for(["a"])
+        self.assertEqual(json.loads((self.state / "custom.json").read_text()), {})
+        self.assertFalse({m["id"]: m for m in self.control("GET")[1]["models"]}["a"]["custom"])
+        self.assertNotIn("new", [m["id"] for m in self.control("GET")[1]["models"]])
+
+    def test_it_is_off_without_a_port(self):
+        del self.env["INFERENCE_CONTROL_PORT"]
+        self.start()
+        with socket.socket() as probe:
+            self.assertNotEqual(probe.connect_ex(("127.0.0.1", self.control_port)), 0)
+
+    def test_memory(self):
+        from inference import control
+
+        folder = self.top / "proc"
+        folder.mkdir()
+        (folder / "meminfo").write_text("MemTotal:       16384000 kB\nMemFree: 1 kB\n")
+        (folder / "max").write_text("max\n")
+        self.assertEqual(control.memory_mb(folder / "max", folder / "meminfo"), 16000)
+        (folder / "max").write_text(str(4 * 2**30) + "\n")
+        self.assertEqual(control.memory_mb(folder / "max", folder / "meminfo"), 4096)
+        self.assertIsNone(control.memory_mb(folder / "none", folder / "none"))
+        with self.assertRaises(Invalid):
+            container.settings({"INFERENCE_CONTROL_PORT": "9446"})  # needs a key
 
 
 if __name__ == "__main__":

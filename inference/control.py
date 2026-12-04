@@ -1,0 +1,350 @@
+"""The engine's control API in a container: which models of the model table it offers,
+downloads of more with their progress, and what fits in its memory. The gateway of the
+same application uses it; nothing else can reach it.
+
+It listens with the engine's certificate on its own port (`INFERENCE_CONTROL_PORT`,
+off unless set) and takes only the key given in `INFERENCE_API_KEY`. Every file is
+checked against the table's SHA-256 before it is used (`files.fetch`).
+
+    GET    /control/v1/models        the table: downloaded, offered, fits, progress, checks
+    POST   /control/v1/models        {"id": …}: download, check, then offer it; or a GGUF file
+                                     of Hugging Face: {"repository", "revision", "file",
+                                     "template"[, "id", "accept_template"]}, pinned first
+    DELETE /control/v1/models/{id}   offer it no longer and delete its files
+    GET    /control/v1/templates     the reviewed chat templates a model can be given
+
+Every file goes through inference/screen.py: checked before the download by range
+requests, downloaded into quarantine, checked whole, and only then put where the
+engine reads models. A model of Hugging Face is pinned before anything else: its
+commit, size and SHA-256 from the Hub's API, kept in `state/custom.json`.
+
+Models added here are kept in `state/added.json` and offered next to those of
+`INFERENCE_MODELS`; the engine restarts to offer them (the loaded model is unloaded).
+With a mounted configuration file the list is the file's and cannot be changed here.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import re
+import ssl
+import threading
+import time
+from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from inference import files, screen, table, templates
+from inference.config import PICKLE, File
+from inference.render import ContainerPaths
+
+ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+
+
+def memory_mb(cgroup: Path = Path("/sys/fs/cgroup/memory.max"), meminfo: Path = Path("/proc/meminfo")) -> int | None:
+    """The memory this container may use: its limit, or the machine's when it has none."""
+    found: list[int] = []
+    try:
+        limit = cgroup.read_text().strip()
+        if limit.isdigit():
+            found.append(int(limit) // 2**20)
+    except OSError:
+        pass
+    try:
+        total = re.search(r"^MemTotal:\s+(\d+) kB", meminfo.read_text(), re.M)
+        if total:
+            found.append(int(total.group(1)) // 1024)
+    except OSError:
+        pass
+    return min(found) if found else None
+
+
+def custom(paths: ContainerPaths) -> dict[str, dict[str, Any]]:
+    """Models added from Hugging Face, as entries of the model table."""
+    try:
+        found = json.loads((paths.etc / "custom.json").read_text())
+        return table.check({"schema": 1, "models": list(found.values())}) if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def entry_files(entry: dict[str, Any]) -> list[File]:
+    model = table.model(entry)
+    found = [File(**model["model"])]
+    if "draft" in model:
+        found.append(File(**model["draft"]))
+    return found
+
+
+class Control:
+    def __init__(self, paths: ContainerPaths, models: dict[str, dict[str, Any]], environment: list[str], gpu: bool,
+                 fixed: bool, changed: Callable[[], None]) -> None:  # fmt: skip
+        self.paths = paths
+        self.environment = environment  # the ids of INFERENCE_MODELS: not removed here
+        self.gpu = gpu
+        self.fixed = fixed  # a mounted configuration decides
+        self.changed = changed
+        self.base = set(models)  # the model table's own; the rest came from Hugging Face
+        self.table = {**models, **custom(paths)}
+        self.screen = screen.Screen(paths.models)
+        self.lock = threading.Lock()
+        self.downloads: dict[str, dict[str, Any]] = {}
+
+    @property
+    def added_file(self) -> Path:
+        return self.paths.etc / "added.json"
+
+    def added(self) -> list[str]:
+        try:
+            found = json.loads(self.added_file.read_text())
+        except (OSError, ValueError):
+            return []
+        return [i for i in found if isinstance(i, str) and i in self.table] if isinstance(found, list) else []
+
+    def _save(self, ids: list[str]) -> None:
+        files.write(self.added_file, json.dumps(ids) + "\n", 0o600)
+
+    def _have(self, file: File) -> int:
+        target = self.paths.model_file(file.sha256)
+        if target.exists():
+            return target.stat().st_size
+        held = self.screen.quarantine / target.name
+        for found in (held, held.with_name(held.name + ".part")):
+            if found.exists():
+                return found.stat().st_size
+        return 0
+
+    def models(self) -> dict[str, Any]:
+        memory = memory_mb()
+        offered = set(self.environment) | set(self.added())
+        checked = self.screen.results()
+        listed = []
+        for mid, entry in self.table.items():
+            needed = entry_files(entry)
+            size = sum(f.size for f in needed)
+            downloaded = all(self.paths.model_file(f.sha256).exists() and self._have(f) == f.size for f in needed)
+            need = entry["needs"]
+            found: dict[str, Any] = {
+                "id": mid, "name": entry["name"], "purpose": entry["purpose"], "license": entry["license"],
+                "size_bytes": size, "memory_mb": need["memory_mb"], "gpu": need["gpu"], "context": entry["context"],
+                "tools": entry["tools"], "downloaded": downloaded, "offered": mid in offered,
+                "fixed": mid in self.environment or self.fixed,
+                "fits": (memory is None or need["memory_mb"] <= memory) and (self.gpu or not need["gpu"]),
+                "template": entry["template"], "source": f"{entry['repository']}@{entry['revision']} {entry['file']}",
+                "custom": mid not in self.base,
+            }  # fmt: skip
+            result = checked.get(entry["sha256"])
+            if result:
+                found["checks"] = result
+            with self.lock:
+                running = self.downloads.get(mid)
+                if running:
+                    done = sum(min(self._have(f), f.size) for f in needed)
+                    found["download"] = {**running, "bytes": done, "total": size}
+            listed.append(found)
+        refused = {i: d for i, d in self.downloads.items() if d.get("state") == "failed" and i not in self.table}
+        return {"memory_mb": memory, "gpu": self.gpu, "fixed": self.fixed, "models": listed, "refused": refused}
+
+    def add_from_hub(self, given: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """A GGUF file of Hugging Face: pinned (commit, size, SHA-256) before it is
+        downloaded, then the same way as a model of the table.
+        """
+        if self.fixed:
+            return 409, {"error": "a mounted configuration names the models; change it there"}
+        repository, path = str(given.get("repository", "")), str(given.get("file", ""))
+        revision, template = str(given.get("revision") or "main"), str(given.get("template", ""))
+        if not re.fullmatch(r"[\w.-]{1,96}/[\w.-]{1,96}", repository) or ".." in repository:
+            return 400, {"error": "repository: OWNER/NAME on Hugging Face"}
+        if PICKLE.search(path) or not path.lower().endswith(".gguf"):
+            return 400, {"error": f"{path or 'file'}: only GGUF files are used; formats such as .bin, .pt, .pth or "
+                                  ".ckpt (pickle) can run code when they are loaded"}  # fmt: skip
+        if ".." in path.split("/") or path.startswith("/") or not re.fullmatch(r"[\w./+-]{1,255}", path):
+            return 400, {"error": "file: the path of the file in the repository"}
+        if template not in templates.index():
+            return 400, {"error": f"template: one of the reviewed templates ({', '.join(sorted(templates.index()))}); "
+                                  "the template inside a file is never used"}  # fmt: skip
+        accepted = given.get("accept_template") or []
+        if not isinstance(accepted, list) or not all(re.fullmatch(r"[0-9a-f]{64}", str(a)) for a in accepted):
+            return 400, {"error": "accept_template: SHA-256 sums of shipped templates whose findings were looked at"}
+        mid = str(given.get("id") or re.sub(r"[^a-z0-9._-]+", "-", path.rsplit("/", 1)[-1].lower().removesuffix(".gguf")))
+        mid = mid.strip("-._")[:64]
+        if not ID.fullmatch(mid) or mid in self.table:
+            return 409 if mid in self.table else 400, {"error": f"the id {mid!r} is taken or not valid"}
+        try:
+            commit = screen.hub_commit(repository, revision)
+            found = screen.hub_file(repository, commit, path)
+        except RuntimeError as exc:
+            return 404, {"error": str(exc)}
+        sha, size = str(found["lfs"].get("oid", "")), found["lfs"].get("size")
+        if not re.fullmatch(r"[0-9a-f]{64}", sha) or not isinstance(size, int) or size <= 0:
+            return 502, {"error": "Hugging Face gave no SHA-256 and size for the file"}
+        entry = {
+            "id": mid, "name": f"{repository} {path}", "purpose": "chat", "repository": repository,
+            "revision": commit, "file": path, "size": size, "sha256": sha, "license": "see the repository",
+            "context": 4096, "context_max": 4096, "tools": False, "template": template,
+            "needs": {"memory_mb": size * 6 // 5 // 2**20 + 512, "gpu": False},
+            "checked": time.strftime("%Y-%m-%d", time.gmtime()), "note": "added on the management page",
+            **({"accept_template": accepted} if accepted else {}),
+        }  # fmt: skip
+        try:
+            table.check({"schema": 1, "models": [entry]})
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        with self.lock:
+            self.downloads[mid] = {"state": "downloading", "pinned": {"revision": commit, "sha256": sha, "size": size},
+                                   "hugging_face_scan": screen.hub_scan(found)}  # fmt: skip
+        threading.Thread(target=self._download, args=(mid, entry), daemon=True).start()
+        return 202, {"id": mid, "state": "downloading", "pinned": {"revision": commit, "sha256": sha, "size": size}}
+
+    def templates(self) -> dict[str, Any]:
+        return {"templates": [{"name": k, "for": v.get("for", ""), "source": v.get("source", "")}
+                              for k, v in sorted(templates.index().items())]}  # fmt: skip
+
+    def add(self, mid: str) -> tuple[int, dict[str, Any]]:
+        if self.fixed:
+            return 409, {"error": "a mounted configuration names the models; change it there"}
+        if mid not in self.table:
+            return 404, {"error": f"the model table has no {mid!r}; it has: {', '.join(sorted(self.table))}"}
+        with self.lock:
+            if self.downloads.get(mid, {}).get("state") == "downloading":
+                return 202, {"id": mid, "state": "downloading"}
+            self.downloads[mid] = {"state": "downloading"}
+        threading.Thread(target=self._download, args=(mid, self.table[mid]), daemon=True).start()
+        return 202, {"id": mid, "state": "downloading"}
+
+    def _download(self, mid: str, entry: dict[str, Any]) -> None:
+        try:
+            for file in entry_files(entry):
+                self.screen.admit(file, self.paths.model_file(file.sha256), entry.get("accept_template", []))
+            with self.lock:
+                if mid not in self.table:  # from Hugging Face: kept with its pins
+                    kept = {k: v for k, v in custom(self.paths).items()}
+                    kept[mid] = entry
+                    files.write(self.paths.etc / "custom.json", json.dumps(kept, indent=1) + "\n", 0o600)
+                    self.table[mid] = entry
+                ids = self.added()
+                if mid not in ids and mid not in self.environment:
+                    self._save([*ids, mid])
+                self.downloads[mid] = {"state": "done"}
+            files.say(f"{mid} was downloaded and checked; the engine restarts to offer it")
+            self.changed()
+        except (OSError, RuntimeError, ValueError) as exc:
+            with self.lock:
+                self.downloads[mid] = {**self.downloads.get(mid, {}), "state": "failed", "error": str(exc)[:500]}
+            files.say(f"downloading {mid} failed: {exc}")
+
+    def remove(self, mid: str) -> tuple[int, dict[str, Any]]:
+        if self.fixed or mid in self.environment:
+            return 409, {"error": f"{mid} is set by the configuration (INFERENCE_MODELS); change it there"}
+        with self.lock:
+            ids = self.added()
+            if mid not in ids:
+                return 404, {"error": f"{mid} was not added here"}
+            self._save([i for i in ids if i != mid])
+            if mid in custom(self.paths):
+                kept = {k: v for k, v in custom(self.paths).items() if k != mid}
+                files.write(self.paths.etc / "custom.json", json.dumps(kept, indent=1) + "\n", 0o600)
+            still = {f.sha256 for i in [*self.environment, *ids] if i != mid for f in entry_files(self.table[i])}
+            for file in entry_files(self.table[mid]):
+                if file.sha256 not in still:
+                    target = self.paths.model_file(file.sha256)
+                    for path in (target, target.with_name(target.name + ".verified")):
+                        path.unlink(missing_ok=True)
+            self.downloads.pop(mid, None)
+            if mid not in self.base:
+                del self.table[mid]
+        self.changed()
+        return 200, {"id": mid, "offered": False}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: ControlServer
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the base class's name
+        pass
+
+    def _send(self, status: int, body: Any) -> None:
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _allowed(self) -> bool:
+        given = self.headers.get("authorization", "").removeprefix("Bearer ").encode()
+        if hmac.compare_digest(given, self.server.key.encode()):
+            return True
+        self._send(401, {"error": "a valid key is needed"})
+        return False
+
+    def do_GET(self) -> None:  # noqa: N802 - the base class's name
+        if not self._allowed():
+            return
+        if self.path == "/control/v1/models":
+            self._send(200, self.server.control.models())
+        elif self.path == "/control/v1/templates":
+            self._send(200, self.server.control.templates())
+        else:
+            self._send(404, {"error": "no such endpoint"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        size = int(self.headers.get("content-length") or 0)
+        raw = self.rfile.read(min(size, 4096)) if size else b""
+        if not self._allowed():
+            return
+        if self.path != "/control/v1/models":
+            self._send(404, {"error": "no such endpoint"})
+            return
+        try:
+            given = json.loads(raw or b"{}")
+            mid = str(given.get("id", ""))
+        except (ValueError, AttributeError):
+            given, mid = {}, ""
+        if isinstance(given, dict) and given.get("repository"):
+            self._send(*self.server.control.add_from_hub(given))
+            return
+        if not ID.fullmatch(mid):
+            self._send(400, {"error": "name a model of the table: {\"id\": …}"})
+            return
+        self._send(*self.server.control.add(mid))
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        if not self._allowed():
+            return
+        found = re.fullmatch(r"/control/v1/models/([a-z0-9][a-z0-9._-]{0,63})", self.path)
+        if found is None:
+            self._send(404, {"error": "no such endpoint"})
+            return
+        self._send(*self.server.control.remove(found.group(1)))
+
+
+class ControlServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address: tuple[str, int], control: Control, key: str, cert: Path, key_file: Path) -> None:
+        super().__init__(address, Handler)
+        self.control = control
+        self.key = key
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(str(cert), str(key_file))
+        self.socket = context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
+
+    def renew(self, cert: Path, key_file: Path) -> None:
+        """Take a renewed certificate for new connections."""
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(str(cert), str(key_file))
+        self.socket.context = context  # type: ignore[attr-defined]
+
+
+def start(server: ControlServer) -> threading.Thread:
+    thread = threading.Thread(target=server.serve_forever, daemon=True, name="control")
+    thread.start()
+    files.say(f"control API on port {server.server_address[1]} (pid {os.getpid()})")
+    return thread

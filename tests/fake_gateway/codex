@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""A stand-in for OpenAI's Codex CLI, for the gateway's tests: the commands and output
+the gateway uses, with the sign-in kept in $CODEX_HOME/auth.json. No network.
+
+FAKE_CODEX_SLEEP=N   exec waits N seconds before it answers
+A sign-in started with `login --device-auth` completes when $CODEX_HOME/approve exists.
+"""
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+auth = home / "auth.json"
+args = sys.argv[1:]
+words = []
+skip = False
+for a in args:
+    if skip:
+        skip = False
+        continue
+    if a in ("-c", "--config", "--enable", "--disable", "-m", "--model", "-o", "--output-last-message",
+             "-s", "--sandbox", "--color", "-C", "--cd"):
+        skip = True
+        continue
+    if a.startswith("-") and a != "-":
+        continue
+    words.append(a)
+
+
+def option(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+command = words[:2]
+if command[:1] == ["login"] and command[1:] == ["status"]:
+    if auth.exists():
+        print("Logged in using ChatGPT", file=sys.stderr)
+        sys.exit(0)
+    print("Not logged in", file=sys.stderr)
+    sys.exit(1)
+if command[:1] == ["login"] and "--device-auth" in args:
+    if os.environ.get("FAKE_CODEX_LOGIN") == "fail":
+        print("Error logging in with device code: device code request failed with status 500", file=sys.stderr)
+        sys.exit(1)
+    gray, blue, reset = "\x1b[90m", "\x1b[94m", "\x1b[0m"
+    print(f"\nWelcome to Codex [v{gray}0.167.0{reset}]\n{gray}OpenAI's command-line coding agent{reset}\n"
+          "\nFollow these steps to sign in with ChatGPT using device code authorization:\n"
+          f"\n1. Open this link in your browser and sign in to your account\n   {blue}https://auth.openai.com/codex/device{reset}\n"
+          f"\n2. Enter this one-time code {gray}(expires in 15 minutes){reset}\n   {blue}FAKE-12345{reset}\n"
+          f"\n{gray}Continue only if you started this login in Codex. If a website or another person gave you this code, cancel.{reset}\n",
+          flush=True)
+    for _ in range(600):
+        if (home / "approve").exists():
+            (home / "approve").unlink()
+            old = os.umask(0o077)
+            auth.write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "fake"}}))
+            os.umask(old)
+            print("Successfully logged in", file=sys.stderr)
+            sys.exit(0)
+        time.sleep(0.1)
+    sys.exit(1)
+if command[:1] == ["logout"]:
+    if auth.exists():
+        auth.unlink()
+        print("Successfully logged out", file=sys.stderr)
+    else:
+        print("Not logged in", file=sys.stderr)
+    sys.exit(0)
+if command == ["debug", "models"]:
+    def entry(slug, visibility, window, share=95):
+        return {"slug": slug, "visibility": visibility, "context_window": window,
+                "effective_context_window_percent": share, "display_name": slug}
+    print(json.dumps({"models": [entry("gpt-6.2-sol", "list", 272000), entry("gpt-6.1-terra", "list", 500000),
+                                 entry("codex-auto-review", "hide", 272000), entry("gpt-5.5", "list", 272000)]}))
+    sys.exit(0)
+if command[:1] == ["exec"]:
+    prompt = sys.stdin.read()
+    record = {"argv": args, "env": sorted(os.environ), "cwd": os.getcwd(), "prompt": prompt}
+    (home / "last-exec.json").write_text(json.dumps(record))
+    if not auth.exists():
+        print("Error: Not logged in. Run `codex login`.", file=sys.stderr)
+        sys.exit(1)
+    if "--skip-git-repo-check" not in args or option("--sandbox") != "read-only":
+        print("Error: not run the way the gateway runs it", file=sys.stderr)
+        sys.exit(2)
+    model = option("-m")
+    if model == "gpt-5.5":
+        print("ERROR: The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.",
+              file=sys.stderr)
+        sys.exit(1)
+    if os.environ.get("FAKE_CODEX_ERROR"):
+        print(f"ERROR: {os.environ['FAKE_CODEX_ERROR']}", file=sys.stderr)
+        sys.exit(1)
+    time.sleep(float(os.environ.get("FAKE_CODEX_SLEEP", "0")))
+    Path(option("-o")).write_text(f"OK from fake codex ({model or 'plan default'})\n")
+    sys.exit(0)
+print(f"fake codex: unknown command {args}", file=sys.stderr)
+sys.exit(2)

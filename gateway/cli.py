@@ -1,0 +1,209 @@
+"""`gateway [OPERATION]`: the server, and the actions an orchestrator runs beside it.
+
+run              (default) the API and the management page on port 9445 with TLS, and
+                 Ollama's server on loopback
+connection       the client's connection data as JSON: url, ca_pem, models (all classes)
+sign-in B        start signing in subscription backend B (codex, gemini, ollama): prints
+                 the address and code to give its owner, and returns; the sign-in
+                 finishes in the server while the owner completes it in a browser
+sign-in-code gemini CODE   finish Google's sign-in with the code the browser showed
+sign-in-status   per subscription backend: signed in or not, and the account
+sign-out B       sign backend B out; its stored sign-in is deleted
+status           everything the management API's status says
+health           the server answers (exit code 1 if not)
+build-tools      (image build only) download, check and unpack the pinned tools
+
+The actions talk to the running server's management API with the admin password (the
+same environment as the server), trusting only the authority in the state volume.
+Every command prints one JSON object. Invalid configuration: exit code 2. Failure: 1.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import ssl
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from gateway import settings as config
+from gateway import tools
+from gateway.common import GatewayError, log
+from gateway.server import Gateway, run_in_thread, serve
+from gateway.subscription import Ollama
+from inference import certs
+from inference.config import Invalid
+
+RENEW_CHECK_SECONDS = 12 * 3600
+
+
+class Client:
+    """The running server, seen from an action: first on this container's loopback
+    (`podman exec`), then under the service's name in the application's network (a
+    one-off container beside it). Never through a proxy.
+    """
+
+    def __init__(self, s: config.Settings) -> None:
+        self.s = s
+        context = ssl.create_default_context(cafile=str(s.tls / "ca.crt"))
+        # The authority is this installation's own and signs nothing but this server.
+        context.check_hostname = False
+        self.opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context)
+        )
+        given = os.environ.get("GATEWAY_CONTROL_HOST", "")
+        self.hosts = [given] if given else ["127.0.0.1", "gateway"]
+
+    def call(self, path: str, body: Any = None, timeout: float = 600) -> Any:
+        failure: Exception | None = None
+        for host in self.hosts:
+            request = urllib.request.Request(  # noqa: S310 - always https
+                f"https://{host}:{self.s.port}{path}",
+                data=json.dumps(body).encode() if body is not None else None,
+                headers={"authorization": f"Bearer {self.s.admin_password}", "content-type": "application/json"},
+            )
+            try:
+                with self.opener.open(request, timeout=timeout) as answer:
+                    return json.loads(answer.read())
+            except urllib.error.HTTPError as exc:
+                try:
+                    reason = json.loads(exc.read()).get("error", {}).get("message", "")
+                except (ValueError, AttributeError):
+                    reason = ""
+                raise RuntimeError(reason or f"the gateway answered {exc.code}") from None
+            except (OSError, ssl.SSLError) as exc:
+                failure = exc
+        raise RuntimeError(f"the gateway's server does not answer ({failure}); is the service running?")
+
+
+def connection(s: config.Settings, client: Client) -> dict[str, Any]:
+    """What the ai-model contract of OpsTend asks for, with the models of every class.
+    Fails while there is no model at all, with the reason, so that the person sees what
+    to do.
+    """
+    models = client.call("/admin/v1/models?scope=cloud", timeout=120).get("models", [])
+    if not models:
+        raise RuntimeError(
+            "no model yet: the engine has none loaded or reachable, no subscription is signed in and no "
+            "cloud connection is added. Sign in (actions \"Sign in: …\") or add a connection on the "
+            "management page, then try again."
+        )
+    url = f"https://{s.names[0]}:{s.port}/v1"
+    if ":" in s.names[0]:
+        url = f"https://[{s.names[0]}]:{s.port}/v1"
+    return {
+        "api": "openai",
+        "url": url,
+        "ca_pem": (s.tls / "ca.crt").read_text(),
+        "models": [{"id": m["id"], "class": m["class"], "context_tokens": m.get("context_tokens"), "tools": m["tools"],
+                    "default": bool(m.get("default")), **({"alias": True, "resolves_to": m["resolves_to"]}
+                                                           if m.get("alias") else {})}
+                   for m in models if m.get("visible", True)],
+    }
+
+
+class Supervisor:
+    def __init__(self, s: config.Settings) -> None:
+        self.s = s
+        self.stopping = threading.Event()
+
+    def prepare(self) -> certs.Store:
+        os.umask(0o077)  # sign-ins, keys and certificates: readable by this user only
+        for folder in (self.s.state, self.s.tools, self.s.tls):
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        store = certs.Store(self.s.tls)
+        changed = certs.ensure(store, self._names())
+        if changed:
+            log(f"gateway: made {', '.join(changed)} for {', '.join(self.s.names)}")
+        return store
+
+    def _names(self) -> list[str]:
+        return list(dict.fromkeys([*self.s.names, "localhost", "127.0.0.1"]))
+
+    def run(self) -> int:
+        store = self.prepare()
+        gateway = Gateway(self.s)
+        for backend in gateway.backends.values():
+            backend.prepare()
+        ollama = gateway.backends.get("ollama")
+        if isinstance(ollama, Ollama) and ollama.installed():
+            try:
+                ollama.start()
+            except GatewayError as exc:
+                log(f"gateway: {exc.message}")
+        server = serve(gateway, str(store.cert), str(store.key))
+        signal.signal(signal.SIGTERM, lambda *_: self.stopping.set())
+        signal.signal(signal.SIGINT, lambda *_: self.stopping.set())
+        run_in_thread(server)
+        state = {b.name: ("installed" if b.installed() else "missing") for b in gateway.backends.values()}
+        log(f"gateway: listening on {self.s.host}:{self.s.port} (TLS); backends: {state}")
+        last = time.monotonic()
+        while not self.stopping.wait(30):
+            if time.monotonic() - last > RENEW_CHECK_SECONDS:
+                last = time.monotonic()
+                if certs.ensure(store, self._names()):
+                    log("gateway: certificate renewed; restarting to use it")
+                    break
+        server.shutdown()
+        gateway.stop()
+        log("gateway: stopped")
+        return 0
+
+
+OPERATIONS = ("run", "connection", "sign-in", "sign-in-code", "sign-in-status", "sign-out", "status", "health",
+              "build-tools")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="gateway", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
+    parser.add_argument("operation", nargs="?", default="run",
+                        choices=OPERATIONS)
+    parser.add_argument("backend", nargs="?", help="sign-in, sign-in-code, sign-out: codex, gemini or ollama")
+    parser.add_argument("code", nargs="?", help="sign-in-code: the code (or address) the browser showed")
+    parser.add_argument("--arch", default=os.uname().machine, help="build-tools: amd64 or arm64")
+    parser.add_argument("--opt", default="/opt/gateway", help="build-tools: where the tools go")
+    args = parser.parse_args(argv)
+    result: dict[str, Any] = {}
+    code = 0
+    try:
+        if args.operation == "build-tools":
+            result = tools.build(args.arch, Path(args.opt))
+        elif args.operation == "run":
+            return Supervisor(config.load()).run()
+        else:
+            s = config.load()
+            client = Client(s)
+            if args.operation in ("sign-in", "sign-in-code", "sign-out"):
+                if args.backend not in config.BACKENDS:
+                    raise Invalid(f"{args.operation} needs a backend: {', '.join(config.BACKENDS)}")
+                body = {}
+                if args.operation == "sign-in-code":
+                    if not args.code:
+                        raise Invalid("sign-in-code needs the code: gateway sign-in-code gemini CODE")
+                    body["code"] = args.code
+                step = {"sign-in": "sign-in", "sign-in-code": "code", "sign-out": "sign-out"}[args.operation]
+                result = client.call(f"/admin/v1/subscriptions/{args.backend}/{step}", body)
+            elif args.operation == "sign-in-status":
+                result = client.call("/admin/v1/subscriptions", timeout=180)
+            elif args.operation == "status":
+                result = client.call("/admin/v1/status", timeout=180)
+            elif args.operation == "health":
+                result = client.call("/admin/v1/health", timeout=60)
+            else:
+                result = connection(s, client)
+    except Invalid as exc:
+        result, code = {"result": "invalid_config", "error": str(exc)}, 2
+    except (OSError, RuntimeError, ValueError) as exc:
+        result, code = {"result": "failed", "error": str(exc)}, 1
+    print(json.dumps(result, sort_keys=True))
+    if code:
+        print(f"gateway {args.operation}: {result['error']}", file=sys.stderr)
+    return code

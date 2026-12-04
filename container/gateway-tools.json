@@ -1,0 +1,90 @@
+{
+  "codex": {
+    "name": "OpenAI Codex CLI",
+    "release": "rust-v0.167.0",
+    "version": "0.167.0",
+    "published": "2026-11-06",
+    "license": "Apache-2.0",
+    "when": "build",
+    "files": {
+      "amd64": {
+        "url": "https://github.com/openai/codex/releases/download/rust-v0.167.0/codex-x86_64-unknown-linux-musl.tar.gz",
+        "size": 122587028,
+        "sha256": "9d64836106d5b374e90ee4454c7ebcde7ca7106558bd7e41a34b9f26ebda251a",
+        "member": "codex-x86_64-unknown-linux-musl"
+      },
+      "arm64": {
+        "url": "https://github.com/openai/codex/releases/download/rust-v0.167.0/codex-aarch64-unknown-linux-musl.tar.gz",
+        "size": 114300898,
+        "sha256": "843489acb4d4b1079745c36b03c5963b887b83155af208fd53584e33ee8eb281",
+        "member": "codex-aarch64-unknown-linux-musl"
+      }
+    }
+  },
+  "bwrap": {
+    "name": "bubblewrap as released with the Codex CLI (its sandbox)",
+    "release": "rust-v0.167.0",
+    "version": "0.167.0",
+    "published": "2026-11-06",
+    "license": "LGPL-2.0-or-later",
+    "when": "build",
+    "files": {
+      "amd64": {
+        "url": "https://github.com/openai/codex/releases/download/rust-v0.167.0/bwrap-x86_64-unknown-linux-musl.tar.gz",
+        "size": 261563,
+        "sha256": "19e02d1d65fb5556957120704c452c953a948c6bb58e4cb6221618425ba9624b",
+        "member": "bwrap-x86_64-unknown-linux-musl"
+      },
+      "arm64": {
+        "url": "https://github.com/openai/codex/releases/download/rust-v0.167.0/bwrap-aarch64-unknown-linux-musl.tar.gz",
+        "size": 254906,
+        "sha256": "d9ab6c3ae8ed019393159a583b1708a7168da0797148294fd1c65cc7ca7f6a85",
+        "member": "bwrap-aarch64-unknown-linux-musl"
+      }
+    }
+  },
+  "ollama": {
+    "name": "Ollama",
+    "release": "v0.40.16",
+    "version": "0.40.16",
+    "published": "2026-11-09",
+    "license": "MIT",
+    "when": "build",
+    "files": {
+      "amd64": {
+        "url": "https://github.com/ollama/ollama/releases/download/v0.40.16/ollama-linux-amd64.tar.zst",
+        "size": 1545767640,
+        "sha256": "87bfafb2acbc89b2e6a1be0a9043de6aa75fb450696f86bc426e65fc448f788d",
+        "member": "bin/ollama"
+      },
+      "arm64": {
+        "url": "https://github.com/ollama/ollama/releases/download/v0.40.16/ollama-linux-arm64.tar.zst",
+        "size": 1600610073,
+        "sha256": "e45b8e6dcb86cb9f3057396351655079c9a4879b4ced2678c9350d375dcbc224",
+        "member": "bin/ollama"
+      }
+    }
+  },
+  "antigravity": {
+    "name": "Google Antigravity CLI (agy)",
+    "release": "1.5.13",
+    "version": "1.5.13",
+    "published": "2026-11-19",
+    "license": "proprietary (Google); not part of the image, downloaded into the tools volume when Google is first signed in",
+    "when": "sign-in",
+    "files": {
+      "amd64": {
+        "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.13/agy_cli_linux_x64.tar.gz",
+        "size": 100548668,
+        "sha256": "7fa9cc6df0d09562693d637c406a86c1b0f52ab3364714b1fd2d79cc6060d4b2",
+        "member": "antigravity"
+      },
+      "arm64": {
+        "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.13/agy_cli_linux_arm64.tar.gz",
+        "size": 91596782,
+        "sha256": "36596ad8038531fd75f0e97b5ba8967a30f2fd67f8d9c61959d2e4761d7b215f",
+        "member": "antigravity"
+      }
+    }
+  }
+}

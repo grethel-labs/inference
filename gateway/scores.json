@@ -1,0 +1,22 @@
+{
+  "about": "Scores per model, 0 to 100: performance (higher is more capable) and price (higher is cheaper: less money, less of a plan's usage, or less memory for a local model). The price-performance score is the rounded geometric mean of both. The first rule whose source and pattern match decides; a model no rule matches is scored by gateway/catalog.py's heuristic from its name. The management API overrides single values. Rules state a judgement from the providers' own descriptions, not a measurement.",
+  "floor": 30,
+  "rules": [
+    {"source": "local", "match": "^qwen3\\.6-35b-a3b", "performance": 80, "price": 35, "why": "35B mixture of experts, 23 GB; measured fastest of the large ones (README)"},
+    {"source": "local", "match": "^gemma-4-26b", "performance": 75, "price": 30, "why": "26B mixture of experts, slow on the measured GPU"},
+    {"source": "local", "match": "^qwen3\\.5-4b", "performance": 45, "price": 80, "why": "4B dense, 2.7 GB"},
+    {"source": "local", "match": "^qwen3-0\\.6b", "performance": 15, "price": 97, "why": "for trying an installation"},
+    {"source": "local", "match": "^smollm2", "performance": 5, "price": 99, "why": "for tests"},
+
+    {"source": "codex", "match": "-astra", "performance": 95, "price": 20, "why": "Codex catalog: frontier intelligence for the most demanding work"},
+    {"source": "codex", "match": "-sol", "performance": 85, "price": 50, "why": "Codex catalog: workhorse model"},
+    {"source": "codex", "match": "-terra", "performance": 72, "price": 65, "why": "Codex catalog: balanced model"},
+    {"source": "codex", "match": "-luna", "performance": 58, "price": 85, "why": "Codex catalog: fast and affordable"},
+    {"source": "codex", "match": "^gpt-5\\.5$", "performance": 60, "price": 50, "why": "Codex catalog: legacy model"},
+    {"source": "codex", "match": "daybreak|auto-review", "performance": 50, "price": 30, "why": "special-purpose models, not for general answers"},
+
+    {"source": "cloud", "match": "opus", "performance": 95, "price": 15, "why": "Anthropic's largest family"},
+    {"source": "cloud", "match": "sonnet", "performance": 86, "price": 45, "why": "Anthropic's middle family"},
+    {"source": "cloud", "match": "haiku", "performance": 66, "price": 82, "why": "Anthropic's small family"}
+  ]
+}

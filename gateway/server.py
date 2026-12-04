@@ -1,0 +1,522 @@
+"""The gateway's HTTPS server: the model API for the client, the management API and
+the management page, all on one port.
+
+Model API (the client's key, `Authorization: Bearer KEY`):
+
+    GET  /v1/models?scope=local|subscription|cloud   models and aliases of the classes in scope
+    POST /v1/chat/completions                        an answer, routed by the model id or
+                                                     alias; `X-Model-Resolved` names the model
+
+Management API (the admin password as a Bearer token, or the page's session): under
+/admin/v1/, described in gateway/openapi.json (served at /admin/v1/openapi.json).
+The client's key opens nothing there, and the admin password nothing under /v1/.
+
+Management page: /ui/ (static files, a strict content security policy).
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import re
+import secrets
+import ssl
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import inference
+from gateway.catalog import TIERS, Catalog
+from gateway.cloud import PRESETS, Connections
+from gateway.common import CLASSES, ERRORS, GatewayError, Model, Relay, Source, chunks, log, within
+from gateway.local import Engine
+from gateway.settings import Settings
+from gateway.subscription import KINDS, SLUG, Backend
+
+BODY_MAX = 8 * 1024 * 1024
+UI = Path(__file__).resolve().parent / "ui"
+OPENAPI = Path(__file__).resolve().parent / "openapi.json"
+SESSION_SECONDS = 12 * 3600
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".svg": "image/svg+xml", ".json": "application/json"}  # fmt: skip
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
+       "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")  # fmt: skip
+
+
+class Gateway:
+    """The sources of models and the choice between them."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.s = settings
+        self.engine = Engine(settings) if settings.engine_url else None
+        self.backends: dict[str, Backend] = {name: KINDS[name](settings) for name in settings.backends}
+        self.connections = Connections(settings)
+        self.catalog = Catalog(settings.state)
+        self.limits: dict[str, dict[str, Any]] = {}  # source: the last limit it reported
+
+    def sources(self) -> list[Source]:
+        found: list[Source] = [self.engine] if self.engine else []
+        return [*found, *self.backends.values(), *self.connections.live.values()]
+
+    def backend(self, name: str) -> Backend:
+        found = self.backends.get(name)
+        if found is None:
+            raise GatewayError(404, f"no subscription backend {name!r}; there are: {', '.join(self.backends) or '–'}",
+                               "unknown_backend")  # fmt: skip
+        return found
+
+    def source(self, prefix: str) -> Source | None:
+        if prefix == "local":
+            return self.engine
+        return self.backends.get(prefix) or self.connections.live.get(prefix)
+
+    def resolve(self, model: str) -> tuple[Source, str | None, str]:
+        """The source, its own model id (None: the plan's default) and the gateway's id
+        of the model that answers: an alias is resolved now.
+        """
+        prefix, _, slug = model.partition(":")
+        if slug in TIERS and (prefix in ("subscription", "cloud", "local") or self.source(prefix)):
+            aliases = {a.id: a for a in self.models("cloud", with_aliases=True) if a.alias}
+            if model not in aliases:
+                raise GatewayError(503, f"no model can stand for {model} now: none is signed in, loaded or allowed "
+                                        "for aliases", "alias_unresolved")  # fmt: skip
+            model = aliases[model].resolves_to
+            prefix, _, slug = model.partition(":")
+        source = self.source(prefix)
+        if source is None:
+            if prefix in self.connections.broken:
+                raise GatewayError(503, f"the connection {prefix} cannot be used: {self.connections.broken[prefix]}",
+                                   "connection_broken")  # fmt: skip
+            raise GatewayError(404, f"the model {model!r} does not exist here; GET /v1/models?scope=cloud lists them",
+                               "model_not_found")  # fmt: skip
+        if not self.catalog.flags(Model(model, source.name, source.cls))[1]:
+            raise GatewayError(404, f"the model {model!r} is hidden by the administrator", "model_hidden")
+        if slug == "default" and isinstance(source, Backend) and prefix in ("codex", "gemini"):
+            return source, None, model
+        if slug and isinstance(source, Backend) and not SLUG.fullmatch(slug):
+            # A command line tool gets the name as an argument: never something it reads as an option.
+            raise GatewayError(400, f"{model!r} is not a model name", "invalid_model")
+        if slug and source.ready() and source.offers(model) is False:
+            raise GatewayError(404, f"the model {model!r} is not offered (any more); GET /v1/models lists what is",
+                               "model_not_found")  # fmt: skip
+        return source, slug or None, model
+
+    def answer(self, source: Source, slug: str | None, body: dict[str, Any], deadline: float) -> dict[str, Any] | Relay:
+        """An answer; a limit the source reports is kept for the status until it answers again."""
+        try:
+            found = source.chat(slug, body, deadline)
+        except GatewayError as exc:
+            if exc.code == "quota_exhausted" or (exc.status == 429 and exc.code != "busy"):
+                self.limits[source.name] = {"since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                            "message": exc.message[:300]}  # fmt: skip
+            raise
+        if not isinstance(found, Relay) or found.status < 400:
+            self.limits.pop(source.name, None)
+        return found
+
+    def check(self, model: str) -> dict[str, Any]:
+        """A cheap check of one model: a four-token answer, its time and the error if any."""
+        started = time.monotonic()
+        try:
+            source, slug, resolved = self.resolve(model)
+            body = {"model": resolved, "messages": [{"role": "user", "content": "Say OK."}], "max_tokens": 4}
+            found = self.answer(source, slug, body, started + min(self.s.timeout, 120))
+            if isinstance(found, Relay):
+                with found.stream as stream:
+                    data = stream.read()
+                if found.status >= 400:
+                    raise GatewayError(found.status, f"answered {found.status}: {data[:300].decode(errors='replace')}")
+        except GatewayError as exc:
+            return {"id": model, "ok": False, "status": exc.status, "code": exc.code, "error": exc.message,
+                    "seconds": round(time.monotonic() - started, 2)}  # fmt: skip
+        return {"id": model, "resolved": resolved, "ok": True, "seconds": round(time.monotonic() - started, 2)}
+
+    def describe(self, source: Source) -> dict[str, Any]:
+        found = source.describe()
+        if source.name in self.limits:
+            found["limited"] = self.limits[source.name]
+        return found
+
+    def models(self, scope: str, with_aliases: bool = False, hidden: bool = False) -> list[Model]:
+        """The models of the sources in `scope` that are ready, scored; then, if asked
+        for, the aliases that resolve in that scope.
+        """
+        found: list[Model] = []
+        sources = [s for s in self.sources() if within(s.cls, scope)]
+        for source in sources:
+            try:
+                if source.ready():
+                    found += [self.catalog.dress(m) for m in source.models()]
+            except GatewayError as exc:
+                ERRORS.add(source.name, exc.message)
+                log(f"gateway: models of {source.name}: {exc.message}")
+        shown = [m for m in found if m.visible]
+        if shown:  # a loaded local model, else the first one offered
+            first = next((n for n, m in enumerate(shown) if m.loaded), 0)
+            shown[first] = shown[first].but(default=True)
+        listed = (shown + [m for m in found if not m.visible]) if hidden else shown
+        if with_aliases:
+            listed += self.catalog.aliases(shown, scope, [(s.name if s is not self.engine else "local", s.cls)
+                                                          for s in sources])  # fmt: skip
+        return listed
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "version": inference.__version__,
+            "scopes": {"default": self.s.default_scope, "key": self.s.key_scope},
+            "engine": self.describe(self.engine) if self.engine else None,
+            "subscriptions": [self.describe(b) for b in self.backends.values()],
+            "connections": [{**c, **({"limited": self.limits[c["name"]]} if c["name"] in self.limits else {})}
+                            for c in self.connections.describe()],
+        }
+
+    def stop(self) -> None:
+        for source in self.sources():
+            source.stop()
+
+
+def scope_of(query: dict[str, list[str]], default: str) -> str:
+    wanted = (query.get("scope") or [default])[0]
+    if wanted not in CLASSES:
+        raise GatewayError(400, f"scope: one of {', '.join(CLASSES)}", "invalid_scope")
+    return wanted
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "inference-gateway"
+    sys_version = ""
+    protocol_version = "HTTP/1.1"
+    timeout = 330  # seconds a connection may stay silent
+    gateway: Gateway
+    sessions: dict[str, float]
+    lock: threading.Lock
+
+    # -- plumbing --------------------------------------------------------------------
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the base class's name
+        """One line per request, written by _route, without bodies or headers."""
+
+    def _headers(self, status: int, kind: str, size: int | None, more: dict[str, str] | None = None) -> None:
+        self.send_response(status)
+        self.send_header("content-type", kind)
+        if size is not None:
+            self.send_header("content-length", str(size))
+        self.send_header("x-content-type-options", "nosniff")
+        self.send_header("cache-control", "no-store")
+        for name, value in (more or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+
+    def _send(self, status: int, body: Any, more: dict[str, str] | None = None) -> None:
+        data = json.dumps(body).encode()
+        self._headers(status, "application/json", len(data), more)
+        self.wfile.write(data)
+
+    def _fail(self, error: GatewayError) -> None:
+        self._send(error.status, error.body())
+
+    def _bearer(self) -> bytes:
+        scheme, _, token = self.headers.get("authorization", "").partition(" ")
+        return token.strip().encode() if scheme.lower() == "bearer" else b""
+
+    def _client(self) -> None:
+        if not hmac.compare_digest(self._bearer(), self.gateway.s.api_key.encode()):
+            raise GatewayError(401, "a valid API key is required (Authorization: Bearer KEY)", "invalid_api_key",
+                               "authentication_error")  # fmt: skip
+
+    def _session(self) -> str:
+        for part in self.headers.get("cookie", "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == "gw_session":
+                return value
+        return ""
+
+    def _admin(self, method: str) -> None:
+        if hmac.compare_digest(self._bearer(), self.gateway.s.admin_password.encode()):
+            return
+        token = self._session()
+        with self.lock:
+            alive = bool(token) and self.sessions.get(token, 0) > time.time()
+        if alive:
+            # The page sends this header; a form of another site cannot.
+            if method != "GET" and self.headers.get("x-gateway-ui") != "1":
+                raise GatewayError(403, "missing X-Gateway-UI header", "csrf")
+            return
+        raise GatewayError(401, "the admin password is required (Authorization: Bearer PASSWORD, or sign in at /ui/)",
+                           "invalid_admin_password", "authentication_error")  # fmt: skip
+
+    def _body(self) -> dict[str, Any]:
+        try:
+            size = int(self.headers.get("content-length", "0"))
+        except ValueError:
+            raise GatewayError(400, "content-length is not a number") from None
+        if size < 0:
+            raise GatewayError(400, "content-length is negative")
+        if size > BODY_MAX:
+            raise GatewayError(413, f"the request is larger than {BODY_MAX} bytes", "request_too_large")
+        raw = self.rfile.read(size) if size else b"{}"
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            raise GatewayError(400, "the request is not JSON", "invalid_json") from None
+        if not isinstance(body, dict):
+            raise GatewayError(400, "the request must be a JSON object", "invalid_json")
+        return body
+
+    def _route(self, method: str) -> None:
+        started = time.monotonic()
+        parsed = urllib.parse.urlsplit(self.path)
+        path, query = urllib.parse.unquote(parsed.path), urllib.parse.parse_qs(parsed.query)
+        status = 0
+        try:
+            if path.startswith("/v1/") or path in ("/models", "/chat/completions"):
+                self._client()
+                status = self._api(method, path, query)
+            elif path == "/health" and method == "GET":  # as llama.cpp's: up or not, and nothing else
+                self._send(200, {"status": "ok"})
+                status = 200
+            elif path == "/admin/v1/openapi.json" and method == "GET":
+                self._file(OPENAPI)
+                status = 200
+            elif path == "/admin/v1/session":
+                status = self._sign_in_page(method)
+            elif path.startswith("/admin/v1/"):
+                self._admin(method)
+                status = self._manage(method, path[len("/admin/v1") :], query)
+            elif path in ("/", "/ui"):
+                self._headers(302, "text/plain", 0, {"location": "/ui/"})
+                status = 302
+            elif path.startswith("/ui/") and method == "GET":
+                status = self._static(path[len("/ui/") :] or "index.html")
+            else:
+                raise GatewayError(404, f"no such endpoint: {method} {path}", "not_found")
+        except GatewayError as exc:
+            status = exc.status
+            if status >= 500:
+                ERRORS.add(path, exc.message)
+            self._fail(exc)
+        except Exception as exc:  # noqa: BLE001 - the client gets an answer, the log the reason
+            status = 500
+            ERRORS.add(path, f"{type(exc).__name__}: {exc}")
+            log(f"gateway: {method} {path} failed: {type(exc).__name__}: {exc}")
+            self._fail(GatewayError(500, "the gateway failed; its log says why", "internal_error"))
+        finally:
+            log(f"gateway: {method} {path} {status} {time.monotonic() - started:.1f}s")
+
+    def do_GET(self) -> None:  # noqa: N802 - the base class's name
+        self._route("GET")
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._route("POST")
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._route("DELETE")
+
+    # -- the model API ---------------------------------------------------------------
+
+    def _api(self, method: str, path: str, query: dict[str, list[str]]) -> int:
+        s = self.gateway.s
+        if method == "GET" and path in ("/v1/models", "/models"):
+            scope = scope_of(query, s.default_scope)
+            if not within(scope, s.key_scope):
+                scope = s.key_scope
+            listed = self.gateway.models(scope, with_aliases=True)
+            self._send(200, {"object": "list", "scope": scope, "data": [m.listed() for m in listed]})
+            return 200
+        if method == "POST" and path in ("/v1/chat/completions", "/chat/completions"):
+            return self._chat(self._body())
+        raise GatewayError(404, f"no such endpoint: {method} {path}", "not_found")
+
+    def _chat(self, body: dict[str, Any]) -> int:
+        model = body.get("model")
+        if not isinstance(model, str) or not model:
+            raise GatewayError(400, "name a model, as GET /v1/models lists them", "model_required")
+        if not isinstance(body.get("messages"), list) or not body["messages"]:
+            raise GatewayError(400, "messages must be a non-empty list", "messages_required")
+        source, slug, resolved = self.gateway.resolve(model)
+        if not within(source.cls, self.gateway.s.key_scope):
+            raise GatewayError(403, f"this key may use models up to the class {self.gateway.s.key_scope}; "
+                                    f"{resolved} is {source.cls}", "model_not_allowed")  # fmt: skip
+        answer = self.gateway.answer(source, slug, body, time.monotonic() + self.gateway.s.timeout)
+        said = {"x-model-resolved": resolved}
+        if isinstance(answer, Relay):
+            return self._relay(answer, resolved, said)
+        answer["model"] = resolved
+        if body.get("stream"):
+            data = chunks(answer)
+            self._headers(200, "text/event-stream", len(data), said)
+            self.wfile.write(data)
+        else:
+            self._send(200, answer, said)
+        return 200
+
+    def _relay(self, answer: Relay, model: str, said: dict[str, str]) -> int:
+        """An upstream answer as it comes; its model name replaced by the gateway's id."""
+        stream = answer.stream
+        try:
+            if "event-stream" not in answer.content_type:
+                data = stream.read()
+                try:
+                    found = json.loads(data)
+                    if isinstance(found, dict) and "model" in found:
+                        found["model"] = model
+                        data = json.dumps(found).encode()
+                except ValueError:
+                    pass
+                self._headers(answer.status, answer.content_type, len(data), said)
+                self.wfile.write(data)
+                return answer.status
+            self._headers(answer.status, answer.content_type, None, {**said, "transfer-encoding": "chunked"})
+            while line := stream.readline():
+                if line.startswith(b"data: {"):
+                    try:
+                        event = json.loads(line[6:])
+                        event["model"] = model
+                        line = f"data: {json.dumps(event)}\n".encode()
+                    except ValueError:
+                        pass
+                self.wfile.write(f"{len(line):x}\r\n".encode() + line + b"\r\n")
+                self.wfile.flush()
+            self.wfile.write(b"0\r\n\r\n")
+            return answer.status
+        finally:
+            stream.close()
+
+    # -- the management API ----------------------------------------------------------
+
+    def _manage(self, method: str, path: str, query: dict[str, list[str]]) -> int:
+        g = self.gateway
+        found: Any
+        if (method, path) == ("GET", "/status"):
+            found = g.status()
+        elif (method, path) == ("GET", "/health"):
+            found = {"status": "ok", "version": inference.__version__}
+        elif (method, path) == ("GET", "/models"):
+            scope = scope_of(query, "cloud")
+            listed = g.models(scope, with_aliases=True, hidden=True)
+            found = {"scope": scope, "floor": g.catalog.floor, "models": [m.managed() for m in listed]}
+        elif method == "POST" and (chosen := re.fullmatch(r"/models/(.+)/settings", path)):
+            found = g.catalog.choose(chosen.group(1), self._body())
+        elif method == "POST" and (checked := re.fullmatch(r"/models/(.+)/check", path)):
+            found = g.check(checked.group(1))
+        elif method == "POST" and (switch := re.fullmatch(r"/models/(.+)/(load|unload)", path)):
+            source, slug, _ = g.resolve(switch.group(1))
+            if not isinstance(source, Engine) or not slug:
+                raise GatewayError(400, "only local models are loaded and unloaded; others need no switching",
+                                   "not_local")  # fmt: skip
+            found = source.switch(slug, switch.group(2) == "load")
+        elif path in ("/local/models", "/local/templates") or path.startswith("/local/models/"):
+            if g.engine is None:
+                raise GatewayError(404, "this gateway has no engine", "no_engine")
+            if (method, path) == ("GET", "/local/models"):
+                found = g.engine.table()
+            elif (method, path) == ("GET", "/local/templates"):
+                found = g.engine.control("GET", "/templates")[1]
+            elif (method, path) == ("POST", "/local/models"):
+                given = self._body()
+                if given.get("repository"):  # a GGUF file of Hugging Face: the engine pins and checks it
+                    keep = ("repository", "revision", "file", "template", "id", "accept_template")
+                    wanted = {k: given[k] for k in keep if k in given}
+                    if isinstance(wanted.get("id"), str):
+                        wanted["id"] = wanted["id"].removeprefix("local:")
+                    found = g.engine.control("POST", "/models", wanted)[1]
+                else:
+                    found = g.engine.control("POST", "/models", {"id": str(given.get("id", "")).removeprefix("local:")})[1]
+                found["id"] = f"local:{found.get('id', '')}"
+            elif method == "DELETE" and (gone := re.fullmatch(r"/local/models/(?:local:)?([a-z0-9][a-z0-9._-]{0,63})", path)):
+                found = g.engine.control("DELETE", f"/models/{gone.group(1)}")[1]
+                found["id"] = f"local:{gone.group(1)}"
+            else:
+                raise GatewayError(404, f"no such endpoint: {method} /admin/v1{path}", "not_found")
+        elif (method, path) == ("POST", "/engine/trust"):
+            if g.engine is None:
+                raise GatewayError(404, "this gateway has no engine", "no_engine")
+            found = g.engine.trust_again()
+        elif (method, path) == ("GET", "/subscriptions"):
+            found = {"subscriptions": [g.describe(b) for b in g.backends.values()]}
+        elif method == "POST" and (act := re.fullmatch(r"/subscriptions/([a-z]+)/(sign-in|code|sign-out)", path)):
+            backend = g.backend(act.group(1))
+            if act.group(2) == "sign-in":
+                found = backend.sign_in()
+            elif act.group(2) == "sign-out":
+                found = backend.sign_out()
+            else:
+                found = backend.sign_in_code(str(self._body().get("code", "")))
+        elif (method, path) == ("GET", "/connections"):
+            found = {"connections": g.connections.describe()}
+        elif (method, path) == ("GET", "/connections/presets"):
+            found = {"presets": [{"preset": k, **v} for k, v in PRESETS.items()]}
+        elif (method, path) == ("POST", "/connections"):
+            found = g.connections.add(self._body())
+        elif method == "DELETE" and (gone := re.fullmatch(r"/connections/([a-z0-9-]+)", path)):
+            found = g.connections.remove(gone.group(1))
+        elif (method, path) == ("GET", "/errors"):
+            found = {"errors": ERRORS.list()}
+        else:
+            raise GatewayError(404, f"no such endpoint: {method} /admin/v1{path}", "not_found")
+        self._send(200, found)
+        return 200
+
+    # -- the page --------------------------------------------------------------------
+
+    def _sign_in_page(self, method: str) -> int:
+        """POST {"password": …} sets the page's session cookie; DELETE ends it."""
+        if method == "DELETE":
+            with self.lock:
+                self.sessions.pop(self._session(), None)
+            self._send(200, {"signed_in": False},
+                       {"set-cookie": "gw_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"})  # fmt: skip
+            return 200
+        if method != "POST":
+            raise GatewayError(405, "POST or DELETE", "method_not_allowed")
+        given = str(self._body().get("password", "")).encode()
+        if not hmac.compare_digest(given, self.gateway.s.admin_password.encode()):
+            time.sleep(1)  # slows down guessing
+            raise GatewayError(401, "wrong password", "invalid_admin_password", "authentication_error")
+        token = secrets.token_urlsafe(32)
+        with self.lock:
+            now = time.time()
+            for old in [t for t, end in self.sessions.items() if end < now]:
+                del self.sessions[old]
+            self.sessions[token] = now + SESSION_SECONDS
+        cookie = f"gw_session={token}; Path=/; Max-Age={SESSION_SECONDS}; Secure; HttpOnly; SameSite=Strict"
+        self._send(200, {"signed_in": True}, {"set-cookie": cookie})
+        return 200
+
+    def _file(self, path: Path) -> None:
+        data = path.read_bytes()
+        self._headers(200, TYPES.get(path.suffix, "application/octet-stream"), len(data),
+                      {"content-security-policy": CSP, "x-frame-options": "DENY", "referrer-policy": "no-referrer"})  # fmt: skip
+        self.wfile.write(data)
+
+    def _static(self, name: str) -> int:
+        if not re.fullmatch(r"[a-z0-9-]+\.(html|js|css|svg)", name) or not (UI / name).is_file():
+            raise GatewayError(404, "no such page", "not_found")
+        self._file(UI / name)
+        return 200
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def serve(gateway: Gateway, cert: str, key_file: str) -> Server:
+    """The HTTPS server, not yet serving: `serve_forever()` in a thread of the caller's."""
+    handler = type("BoundHandler", (Handler,), {"gateway": gateway, "sessions": {}, "lock": threading.Lock()})
+    server = Server((gateway.s.host, gateway.s.port), handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert, key_file)
+    # The handshake happens in the request's thread, so a slow client holds up no other.
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    return server
+
+
+def run_in_thread(server: Server) -> threading.Thread:
+    thread = threading.Thread(target=server.serve_forever, daemon=True, name="api")
+    thread.start()
+    return thread

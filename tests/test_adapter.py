@@ -91,5 +91,100 @@ class AdapterTest(unittest.TestCase):
         self.assertIsInstance(paths, render.ContainerPaths)
 
 
+
+GATEWAYS = ("inference-gateway.yaml", "inference-gateway-vulkan.yaml", "inference-gateway-remote.yaml")
+# Until a release sets digests: the image the next release builds.
+NEXT = re.compile(r"ghcr\.io/grethel-labs/inference(-gateway)?:(unreleased(-vulkan)?|\d+\.\d+\.\d+(-vulkan)?@sha256:[0-9a-f]{64})")
+
+
+@unittest.skipIf(yaml is None and not os.environ.get("CI"), "needs PyYAML and jsonschema (tests/requirements.txt)")
+class GatewayAdapterTest(unittest.TestCase):
+    """The gateway as an application: the gateway service, and the engine unless remote."""
+
+    def setUp(self):
+        self.schema = json.loads((FOLDER / "adapter.schema.json").read_text())
+        self.adapters = {name: yaml.safe_load((FOLDER / name).read_text()) for name in GATEWAYS}
+        self.table = table.load()
+
+    def test_they_are_valid_adapters(self):
+        for name, adapter in self.adapters.items():
+            errors = sorted(jsonschema.Draft202012Validator(self.schema).iter_errors(adapter), key=str)
+            self.assertEqual([e.message for e in errors], [], name)
+
+    def test_they_follow_the_ai_model_contract(self):
+        from gateway import cli, settings as gateway_settings
+
+        known = set(re.findall(r'"(GATEWAY_[A-Z_]+)"', (ROOT / "gateway/settings.py").read_text()))
+        engine_known = set(re.findall(r'"(INFERENCE_[A-Z_]+)"', (ROOT / "inference/container.py").read_text()))
+        for name, adapter in self.adapters.items():
+            self.assertEqual(adapter["provides"], ["ai-model"], name)
+            services = {s["name"]: s for s in adapter["services"]}
+            self.assertEqual(set(services), {"gateway"} if "remote" in name else {"gateway", "engine"}, name)
+            published = [(s["name"], p["container"]) for s in adapter["services"] for p in s["ports"]
+                         if p.get("exposure") == "lan"]  # fmt: skip
+            self.assertEqual(published, [("gateway", gateway_settings.PORT)], name)  # exactly one port on the LAN
+            self.assertFalse([p for s in adapter["services"] for p in s["ports"] if p.get("exposure") == "public"])
+            for service in adapter["services"]:
+                self.assertTrue(NEXT.fullmatch(service["image"]), f"{name}: {service['image']}")
+                self.assertEqual("-gateway" in service["image"], service["name"] == "gateway")
+                self.assertEqual(service["image"].endswith("-vulkan") or "-vulkan@" in service["image"],
+                                 service["name"] == "engine" and "vulkan" in name)  # fmt: skip
+                self.assertTrue(service["read_only"])
+                self.assertNotIn("user", service)
+            settings = {s["name"]: s for s in adapter["settings"]}
+            # OpsTend fills names, context, the key and a setting called model; the
+            # gateway's ids carry a prefix, so a setting "model" would not match them.
+            self.assertNotIn("model", settings)
+            self.assertEqual((settings["api_key"]["type"], settings["api_key"].get("generate")), ("secret", True))
+            for secret in ("admin_password", "secret_key"):
+                self.assertEqual(settings[secret]["service"], "gateway")
+                self.assertTrue(settings[secret]["generate"])
+            for setting in settings.values():
+                if setting["type"] == "secret":
+                    self.assertNotIn("default", setting)
+                if setting.get("required"):
+                    self.assertTrue("default" in setting or setting["name"] == "names", setting["name"])
+                targets = [(setting.get("service"), setting.get("env")), *((a["service"], a["env"]) for a in setting.get("also", []))]
+                for service, env in targets:
+                    self.assertIn(service, services, setting["name"])
+                    self.assertIn(env, known if service == "gateway" else engine_known, setting["name"])
+            for service in adapter["services"]:
+                for env in service.get("env", []):
+                    self.assertIn(env["name"], known if service["name"] == "gateway" else engine_known, name)
+            for action in adapter["actions"]:
+                self.assertEqual(action["command"][0], "gateway")
+                self.assertIn(action["command"][1], cli.OPERATIONS, action["id"])
+                if len(action["command"]) > 2:
+                    self.assertIn(action["command"][2], gateway_settings.BACKENDS)
+            self.assertIn("connection", {a["id"] for a in adapter["actions"]})
+            hosts = adapter["network"]["egress_hosts"]
+            self.assertEqual(adapter["network"]["egress"], "allowlist")
+            from gateway.cloud import PRESETS
+
+            for preset in PRESETS.values():
+                self.assertIn(preset["base_url"].split("/")[2], hosts, name)
+            for pin in json.loads((ROOT / "container/gateway-tools.json").read_text()).values():
+                if pin.get("when") == "sign-in":  # downloaded at run time
+                    self.assertIn("github.com", hosts)
+            if "engine" in services:
+                self.assertIn(table.SOURCE.removeprefix("https://"), hosts)
+                engine = services["engine"]
+                env = {e["name"]: e.get("value") for e in engine["env"]}
+                self.assertEqual(env["INFERENCE_NAMES"], "engine")
+                self.assertEqual(env["INFERENCE_CONTROL_PORT"], "9446")
+                gateway_env = {e["name"]: e.get("value") for e in services["gateway"]["env"]}
+                self.assertEqual(gateway_env["GATEWAY_ENGINE_URL"], "https://engine:9444")
+                key = settings["engine_key"]
+                self.assertEqual((key["env"], key["service"], key["also"]),
+                                 ("INFERENCE_API_KEY", "engine", [{"env": "GATEWAY_ENGINE_KEY", "service": "gateway"}]))
+                chosen = self.table[settings["local_model"]["default"]]
+                self.assertGreaterEqual(engine["memory_mb"], chosen["needs"]["memory_mb"], name)
+                self.assertLessEqual(set(settings["local_model"]["options"]), set(self.table))
+                self.assertGreater(adapter["resources"]["storage_gb"] * 1e9, chosen["size"], name)
+                self.assertEqual(bool(adapter.get("devices")), "vulkan" in name)
+            else:
+                self.assertNotIn("local", settings["default_scope"]["options"])
+
+
 if __name__ == "__main__":
     unittest.main()
