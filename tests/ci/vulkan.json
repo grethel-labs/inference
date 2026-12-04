@@ -4,6 +4,7 @@
     {
       "id": "smollm2-135m-q3",
       "license": "apache-2.0",
+      "template": "chatml",
       "tools": false,
       "default": true,
       "model": {

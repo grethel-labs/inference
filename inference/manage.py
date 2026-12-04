@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from inference import backup as archive
-from inference import bench, certs, host, keys, render
+from inference import bench, certs, host, keys, render, screen, templates
 from inference.api import Api
 from inference.config import Config, Model, parse
 from inference.render import Paths
@@ -160,9 +160,10 @@ def apply(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     # Everything from elsewhere first: a download that fails changes nothing that runs.
     folder = host.install_engine(config, paths)
     paths.models.mkdir(parents=True, exist_ok=True)
+    checks = screen.Screen(paths.models)
     for model in config.models:
         for file in model.files():
-            host.fetch(file, paths.model_file(file.sha256))
+            checks.admit(file, paths.model_file(file.sha256), model.accept_template)
     for directory in (paths.models, paths.models.parent):
         directory.chmod(0o755)
     for found in paths.models.glob("*.gguf"):
@@ -175,6 +176,8 @@ def apply(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     if keys.OWN not in keys.read(paths.keys):
         keys.add(paths.keys, keys.OWN)  # this tool's own, for health and bench
         changed.append("keys")
+    if templates.install({m.template for m in config.models}, paths.etc / "templates"):
+        changed.append("chat templates")
     if host.write(paths.presets, render.presets(config, paths)):
         changed.append("models")
     groups = host.gpu_groups() if live else None

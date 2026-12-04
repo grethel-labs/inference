@@ -27,6 +27,7 @@ COPY LICENSE /app/LICENSE
 COPY bin/container /app/bin/container
 COPY inference /app/inference
 COPY models /app/models
+COPY templates /app/templates
 COPY container/engine.json /app/container/engine.json
 
 # The engine: downloaded once, here, and kept only if it has its pinned checksum.

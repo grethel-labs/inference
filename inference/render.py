@@ -42,6 +42,10 @@ class Paths:
     def model_file(self, sha256: str) -> Path:
         return self.models / f"{sha256}.gguf"
 
+    def template_file(self, name: str) -> Path:
+        """Where the engine reads a reviewed chat template (copied from templates/)."""
+        return self.etc / "templates" / f"{name}.jinja"
+
 
 class ContainerPaths(Paths):
     """Where things are in the image: the engine in the image, everything that must
@@ -92,6 +96,8 @@ def presets(config: Config, paths: Paths) -> str:
     lines = ["version = 1", "", "[*]", *(_option(k, v) for k, v in common.items())]
     for model in config.models:
         lines += ["", f"[{model.id}]", f"model = {paths.model_file(model.model.sha256)}"]
+        # Never the template inside the file: the reviewed one of this repository.
+        lines.append(f"chat-template-file = {paths.template_file(model.template)}")
         if model.draft:
             lines.append(f"model-draft = {paths.model_file(model.draft.sha256)}")
         if model.projector:
@@ -157,6 +163,7 @@ RestartSec=5
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
+InaccessiblePaths=-{paths.models}/.quarantine
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelTunables=yes

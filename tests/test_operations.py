@@ -15,12 +15,14 @@ from argparse import Namespace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from inference import backup, certs, config, host, keys, manage, render, table  # noqa: E402
 
+import ggufmake  # noqa: E402
+
 EXAMPLE = json.loads((ROOT / "examples/config.json").read_text())
-MODEL = b"GGUF" + b"\0" * 60
+MODEL = ggufmake.make("tiny")
 
 
 def small(**change):
@@ -30,6 +32,7 @@ def small(**change):
         {
             "id": "tiny",
             "license": "apache-2.0",
+            "template": "chatml",
             "default": True,
             "tools": False,
             "model": {

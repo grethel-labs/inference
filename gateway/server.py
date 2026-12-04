@@ -400,15 +400,24 @@ class Handler(BaseHTTPRequestHandler):
                 raise GatewayError(400, "only local models are loaded and unloaded; others need no switching",
                                    "not_local")  # fmt: skip
             found = source.switch(slug, switch.group(2) == "load")
-        elif path == "/local/models" or path.startswith("/local/models/"):
+        elif path in ("/local/models", "/local/templates") or path.startswith("/local/models/"):
             if g.engine is None:
                 raise GatewayError(404, "this gateway has no engine", "no_engine")
             if (method, path) == ("GET", "/local/models"):
                 found = g.engine.table()
+            elif (method, path) == ("GET", "/local/templates"):
+                found = g.engine.control("GET", "/templates")[1]
             elif (method, path) == ("POST", "/local/models"):
-                wanted = str(self._body().get("id", "")).removeprefix("local:")
-                found = g.engine.control("POST", "/models", {"id": wanted})[1]
-                found["id"] = f"local:{wanted}"
+                given = self._body()
+                if given.get("repository"):  # a GGUF file of Hugging Face: the engine pins and checks it
+                    keep = ("repository", "revision", "file", "template", "id", "accept_template")
+                    wanted = {k: given[k] for k in keep if k in given}
+                    if isinstance(wanted.get("id"), str):
+                        wanted["id"] = wanted["id"].removeprefix("local:")
+                    found = g.engine.control("POST", "/models", wanted)[1]
+                else:
+                    found = g.engine.control("POST", "/models", {"id": str(given.get("id", "")).removeprefix("local:")})[1]
+                found["id"] = f"local:{found.get('id', '')}"
             elif method == "DELETE" and (gone := re.fullmatch(r"/local/models/(?:local:)?([a-z0-9][a-z0-9._-]{0,63})", path)):
                 found = g.engine.control("DELETE", f"/models/{gone.group(1)}")[1]
                 found["id"] = f"local:{gone.group(1)}"

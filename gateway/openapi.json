@@ -1285,7 +1285,7 @@
   },
   "/admin/v1/local/models": {
    "get": {
-    "summary": "The model table as the engine sees it: downloaded, offered, fits in memory, load state, download progress",
+    "summary": "The model table as the engine sees it: downloaded, offered, fits in memory, load state, download progress, the checks of each file (`checks`) and refused files (`refused`)",
     "tags": [
      "management"
     ],
@@ -1321,7 +1321,7 @@
     }
    },
    "post": {
-    "summary": "Download a model of the table (SHA-256 checked), then offer it; the engine restarts",
+    "summary": "Download a model of the table, or a GGUF file of Hugging Face, check it, then offer it; the engine restarts",
     "tags": [
      "management"
     ],
@@ -1338,16 +1338,57 @@
      "content": {
       "application/json": {
        "schema": {
-        "type": "object",
-        "required": [
-         "id"
-        ],
-        "properties": {
-         "id": {
-          "type": "string",
-          "description": "local:ID or ID of the model table"
+        "oneOf": [
+         {
+          "type": "object",
+          "required": [
+           "id"
+          ],
+          "properties": {
+           "id": {
+            "type": "string",
+            "description": "local:ID or ID of the model table"
+           }
+          }
+         },
+         {
+          "type": "object",
+          "required": [
+           "repository",
+           "file",
+           "template"
+          ],
+          "properties": {
+           "repository": {
+            "type": "string",
+            "description": "OWNER/NAME on Hugging Face"
+           },
+           "revision": {
+            "type": "string",
+            "description": "branch, tag or commit; pinned to its commit (default main)"
+           },
+           "file": {
+            "type": "string",
+            "description": "path of a .gguf file in the repository"
+           },
+           "template": {
+            "type": "string",
+            "description": "a reviewed chat template (GET /admin/v1/local/templates); the template inside the file is never used"
+           },
+           "id": {
+            "type": "string",
+            "description": "the new model's id (default: from the file name); it is served as local:ID"
+           },
+           "accept_template": {
+            "type": "array",
+            "items": {
+             "type": "string"
+            },
+            "description": "SHA-256 sums of shipped templates whose findings were looked at and accepted"
+           }
+          }
          }
-        }
+        ]
        }
       }
      }
@@ -1373,7 +1414,8 @@
        }
       }
      }
-    }
+    },
+    "description": "Every file is checked before the engine may read it (docs/model-files.md): the GGUF header via range requests before the download, then in quarantine the size, SHA-256, layout, padding and chat templates. A file of Hugging Face is pinned first: its commit, size and SHA-256 from the Hub's API. Formats that run code when loaded (.bin, .pt, .pth, .ckpt, pickle) are refused with 400. Refusals show under `refused` and in `checks` of GET."
    }
   },
   "/admin/v1/local/models/{id}": {
@@ -1398,6 +1440,44 @@
       "schema": {
        "type": "string"
       }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/admin/v1/local/templates": {
+   "get": {
+    "summary": "The reviewed chat templates a model can be given",
+    "tags": [
+     "management"
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
      }
     ],
     "responses": {

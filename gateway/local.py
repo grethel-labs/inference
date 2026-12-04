@@ -47,6 +47,7 @@ class Engine(Source):
         self.known = {m["id"]: m for m in table.load().values()} if settings.engine_url else {}
         self.lock = threading.Lock()
         self._state: tuple[float, list[dict[str, Any]]] | None = None
+        self._added: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
 
     # -- the connection ------------------------------------------------------------------
 
@@ -152,7 +153,26 @@ class Engine(Source):
         for entry in found.get("models", []):
             entry["id"] = f"local:{entry['id']}"
             entry["state"] = loaded.get(entry["id"][len("local:") :], "not offered")
+        found["refused"] = {f"local:{k}": v for k, v in (found.get("refused") or {}).items()}
+        self._added = (time.monotonic(), {e["id"][len("local:") :]: e for e in found.get("models", [])})
         return dict(found)
+
+    def _known(self, mid: str) -> dict[str, Any]:
+        """What the table says of a model; for one added on the management page, what the
+        engine says (kept for a minute).
+        """
+        if mid in self.known:
+            return self.known[mid]
+        if time.monotonic() - self._added[0] > 60:
+            try:
+                self.table()
+            except GatewayError:
+                self._added = (time.monotonic(), self._added[1])
+        entry = self._added[1].get(mid)
+        if not entry:
+            return {}
+        return {"size": entry.get("size_bytes"), "context": entry.get("context"), "tools": entry.get("tools"),
+                "needs": {"memory_mb": entry.get("memory_mb")}}  # fmt: skip
 
     # -- models --------------------------------------------------------------------------
 
@@ -189,8 +209,8 @@ class Engine(Source):
         for entry in self.states():
             mid = str(entry.get("id", ""))
             state = (entry.get("status") or {}).get("value")
-            known = self.known.get(mid, {})
-            size = (known["size"] + known.get("draft", {}).get("size", 0)) if known else None
+            known = self._known(mid)
+            size = (known["size"] + known.get("draft", {}).get("size", 0)) if known.get("size") else None
             found.append(Model(f"local:{mid}", self.name, self.cls, context=known.get("context"),
                                tools=bool(known.get("tools")), loaded=state == "loaded", size=size,
                                memory_mb=(known.get("needs") or {}).get("memory_mb")))  # fmt: skip

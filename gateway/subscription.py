@@ -601,6 +601,11 @@ def cloud_name(slug: str) -> str:
 
 
 class Ollama(Backend):
+    """Ollama's cloud models through a signed-in account. Nothing is pulled to this
+    container: every name becomes a cloud name (cloud_name), and the gateway never calls
+    Ollama's pull API, so no model file arrives here that inference/screen.py did not check.
+    """
+
     name = "ollama"
     label = "Ollama (signed in)"
     parallel = 4

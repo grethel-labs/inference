@@ -26,6 +26,7 @@ COPY bin/gateway /app/bin/gateway
 COPY inference /app/inference
 COPY gateway /app/gateway
 COPY models /app/models
+COPY templates /app/templates
 COPY container/gateway-tools.json /app/container/gateway-tools.json
 
 RUN set -eu; \

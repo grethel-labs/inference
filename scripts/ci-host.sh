@@ -27,7 +27,7 @@ config() {  # config FILE BUILD SHA256 MODEL-ID MODEL-URL MODEL-SHA MODEL-SIZE
   "engine": {"name": "llama.cpp", "build": "$2", "backend": "cpu", "arch": "$ARCH", "sha256": "$3"},
   "listen": {"host": "0.0.0.0", "port": 9444, "names": ["localhost"], "allow_from": ["127.0.0.0/8"]},
   "models": [
-    {"id": "$4", "license": "apache-2.0", "tools": false, "default": true,
+    {"id": "$4", "license": "apache-2.0", "tools": false, "default": true, "template": "$(case $4 in qwen3*) echo qwen3 ;; *) echo chatml ;; esac)",
      "model": {"url": "$5", "sha256": "$6", "size": $7},
      "options": {"ctx-size": 4096, "parallel": 1, "reasoning": "off"}}
   ]

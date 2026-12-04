@@ -1,0 +1,35 @@
+{
+ "about": "Chat templates the engine uses instead of the one inside a model file. Each was read line by line before it was added: it formats messages, tool descriptions and tool calls and does nothing else (no addresses, commands, hidden instructions or branches on words in a message). The shipped ones are byte for byte what the named file carries; sha256 is of the file here.",
+ "templates": {
+  "qwen3": {
+   "sha256": "5da44855ab7e0641774d5ed0ff0b4f89671d01df7d316e54d06557a962211cb4",
+   "source": "unsloth/Qwen3-0.6B-GGUF@50968a4468ef4233ed78cd7c3de230dd1d61a56b Qwen3-0.6B-Q4_K_M.gguf",
+   "reviewed": "2026-12-04",
+   "for": "Qwen3 models: thinking, tool calls in <tool_call> JSON"
+  },
+  "qwen3.5": {
+   "sha256": "7f0e529032c25183bcd66c7f238da2d377f43be754a94e2725a58c4e16d2ed67",
+   "source": "unsloth/Qwen3.5-4B-GGUF@e87f176479d0855a907a41277aca2f8ee7a09523 Qwen3.5-4B-Q4_K_M.gguf",
+   "reviewed": "2026-12-04",
+   "for": "Qwen3.5 models: vision placeholders, tool calls in <function=\u2026> form, thinking off unless asked"
+  },
+  "qwen3.6": {
+   "sha256": "55d4931433fe502b794226ee7f4d206a6bdd436ac9f80eb7d8ebb4c639f9ea0c",
+   "source": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF@5bc3e238d916f48a861bac2f8a1990a0e9b7e98d Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+   "reviewed": "2026-12-04",
+   "for": "Qwen3.6 models: as qwen3.5, with a developer role and thinking on unless turned off"
+  },
+  "chatml": {
+   "sha256": "564e41d8c4cf05c8680bb6ccebc17d27ad4bb88bdcc0a26cac684b1d8a5fc129",
+   "source": "written for this repository",
+   "reviewed": "2026-12-04",
+   "for": "generic ChatML (<|im_start|>role \u2026 <|im_end|>), no tools; chosen explicitly for a model that has no reviewed template of its own"
+  },
+  "gemma4": {
+   "sha256": "845f1ee48e39fc942fe190da9df6a1c5db229e17a96ea08966ad1c9274e73d1b",
+   "source": "unsloth/gemma-4-26B-A4B-it-GGUF@c099eb48e663fd284577b04978a94ffccb261841 gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+   "reviewed": "2026-12-04",
+   "for": "Gemma 4 models: tool declarations and calls in Gemma's own form, thinking channel"
+  }
+ }
+}

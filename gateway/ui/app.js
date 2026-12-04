@@ -170,7 +170,7 @@ function renderLocal(found) {
     el("p", {}, `The engine has ${memory}${found.gpu ? " and a GPU" : ""}.`),
     el("div", { class: "wrap" }, el("table", {},
       el("caption", {}, "Model table"),
-      el("thead", {}, el("tr", {}, ["Model", "Size", "Needs", "Fits", "State", "Action"].map((h) => el("th", { scope: "col" }, h)))),
+      el("thead", {}, el("tr", {}, ["Model", "Size", "Needs", "Fits", "State", "Checks", "Action"].map((h) => el("th", { scope: "col" }, h)))),
       el("tbody", {}, found.models.map((m) => {
         const d = m.download || {};
         let state = m.offered ? `offered (${m.state})` : (m.downloaded ? "downloaded, not offered" : "not downloaded");
@@ -186,11 +186,57 @@ function renderLocal(found) {
           el("td", {}, `${Math.round(m.memory_mb / 1024)} GB${m.gpu ? ", GPU" : ""}`),
           el("td", { class: m.fits ? "good" : "bad" }, yesNo(m.fits)),
           el("td", {}, state),
+          el("td", {}, checks(m)),
           el("td", {}, action));
       })),
     )),
   );
+  const refused = Object.entries(found.refused || {});
+  $("refused").replaceChildren(refused.length ? el("div", { class: "wrap" }, el("table", {},
+    el("caption", {}, "Refused files"),
+    el("thead", {}, el("tr", {}, ["Model", "Reason", "Hugging Face scan"].map((h) => el("th", { scope: "col" }, h)))),
+    el("tbody", {}, refused.map(([id, r]) => el("tr", {},
+      el("th", { scope: "row" }, el("code", {}, id)),
+      el("td", { class: "bad" }, r.error || ""),
+      el("td", {}, (r.hugging_face_scan || {}).status || "not given")))),
+  )) : "");
 }
+
+// What the checks found for a file: passed or refused, the shipped template's hash and
+// findings (the engine uses a reviewed one all the same) and Hugging Face's own scan.
+function checks(m) {
+  const c = m.checks;
+  if (!c) return el("span", { class: "muted" }, m.downloaded ? "checked when it is used" : "before the download");
+  const shipped = Object.entries(((c.after || c.before || {}).templates) || {});
+  const scan = ((c.before || {}).hugging_face_scan || {}).status;
+  return el("div", {},
+    el("span", { class: c.result === "passed" ? "good" : "bad" }, c.result === "passed" ? "passed" : `${c.result}: ${c.reason || ""}`),
+    el("div", { class: "hint" }, `template ${m.template || "?"} (reviewed)`),
+    ...shipped.map(([name, t]) => el("div", { class: "hint" },
+      `shipped ${name}: ${t.sha256.slice(0, 12)}…`, t.flags.length ? el("span", { class: "bad" }, ` ${t.flags.map((f) => f.flag).join(", ")}`) : " no findings")),
+    scan ? el("div", { class: "hint" }, `Hugging Face scan: ${scan}`) : null);
+}
+
+let templatesLoaded = false;
+
+async function fillTemplates() {
+  if (templatesLoaded) return;
+  const found = await call("GET", "/local/templates").catch(() => null);
+  if (!found) return;
+  templatesLoaded = true;
+  $("h-template").replaceChildren(...found.templates.map((t) => el("option", { value: t.name }, `${t.name}: ${t.for}`)));
+  $("hub-form").hidden = false;
+}
+
+$("hub-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const body = { repository: $("h-repo").value.trim(), file: $("h-file").value.trim(), template: $("h-template").value };
+  if ($("h-rev").value.trim()) body.revision = $("h-rev").value.trim();
+  if ($("h-id").value.trim()) body.id = $("h-id").value.trim();
+  const done = await act(`Check and download ${body.file}`, () => call("POST", "/local/models", body));
+  if (done) form.reset();
+});
 
 // -- subscriptions -------------------------------------------------------------------
 
@@ -308,6 +354,7 @@ async function refresh() {
   if (found) { presets = found.presets; fillPresets(); }
   renderModels(models);
   renderLocal(local);
+  if (local && !local.fixed) fillTemplates();
   renderSubs(subs.subscriptions);
   renderCloud(connections.connections);
   renderHealth(status, errors.errors);

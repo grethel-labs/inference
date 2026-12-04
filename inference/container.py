@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from inference import certs, control, files, keys, manage, render, table
+from inference import certs, control, files, keys, manage, render, screen, table, templates
 from inference.api import Api
 from inference.config import ARCHES, BACKENDS, SHA256, Config, Engine, Invalid, parse
 from inference.render import ContainerPaths
@@ -214,7 +214,8 @@ def load(env: dict[str, str], paths: ContainerPaths) -> tuple[Settings, Config]:
     except (OSError, ValueError):
         added = []
     added = [m for m in added if isinstance(m, str)] if isinstance(added, list) else []
-    return given, parse(raw_config(given, engine_of(paths), table.load(given.table), added))
+    models = {**table.load(given.table), **control.custom(paths)}  # with those added from Hugging Face
+    return given, parse(raw_config(given, engine_of(paths), models, added))
 
 
 def names_of(config: Config) -> list[str]:
@@ -269,9 +270,11 @@ class Supervisor:
         for folder in (paths.models, paths.etc, paths.run, paths.cache, paths.run / "llama-cache"):
             folder.mkdir(parents=True, exist_ok=True)
         paths.etc.chmod(0o700)
+        checks = screen.Screen(paths.models)
         for model in config.models:
             for file in model.files():
-                files.fetch(file, paths.model_file(file.sha256))
+                checks.admit(file, paths.model_file(file.sha256), model.accept_template)
+        templates.install({m.template for m in config.models}, paths.etc / "templates")
         if keys.OWN not in keys.read(paths.keys):
             keys.add(paths.keys, keys.OWN)
         if given.api_key is not None and keys.put(paths.keys, given.client, given.api_key):
@@ -528,11 +531,12 @@ def status(config: Config, args: argparse.Namespace) -> dict[str, Any]:
 def fetch(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     """Download the configured models and nothing else (e.g. before the first start)."""
     paths: ContainerPaths = args.paths
+    checks = screen.Screen(paths.models)
     got = [
         file.url.rsplit("/", 1)[-1]
         for model in config.models
         for file in model.files()
-        if files.fetch(file, paths.model_file(file.sha256))
+        if checks.admit(file, paths.model_file(file.sha256), model.accept_template)
     ]
     return {"result": "fetched", "downloaded": got}
 

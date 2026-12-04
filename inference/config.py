@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from inference import templates
+
 ENGINE_RELEASES = "https://github.com/ggml-org/llama.cpp/releases/download"
 BACKENDS = ("vulkan", "rocm", "cuda", "cpu")
 ARCHES = ("x64", "arm64")
@@ -50,6 +52,8 @@ TUNING: dict[str, type] = {
     "pooling": str,
 }
 VALUE = re.compile(r"[A-Za-z0-9._:,-]{1,64}")
+# Formats that run code when loaded (pickle) or that llama.cpp does not read: refused by name.
+PICKLE = re.compile(r"\.(bin|pt|pth|ckpt|pkl|pickle|joblib|npy|npz|safetensors)$", re.I)
 
 
 class Invalid(ValueError):
@@ -73,6 +77,8 @@ class Model:
     default: bool = False  # loaded when the service starts
     license: str = ""
     tools: bool = True  # whether it is expected to call tools; `bench` checks it
+    template: str = ""  # the reviewed chat template (templates/) the engine uses for it
+    accept_template: tuple[str, ...] = ()  # SHA-256 of shipped templates accepted despite a finding
 
     def files(self) -> list[File]:
         return [f for f in (self.model, self.draft, self.projector) if f is not None]
@@ -192,11 +198,23 @@ def parse(raw: Any) -> Config:
             entry,
             "a model",
             {"id", "model", "license"},
-            {"draft", "projector", "options", "default", "tools"},
+            {"draft", "projector", "options", "default", "tools", "template", "accept_template"},
         )
         if not MODEL_ID.fullmatch(str(d["id"])):
             raise Invalid("a model id has small letters, digits, '.', '_' or '-'")
         what = f"model {d['id']}"
+        if "template" not in d:
+            raise Invalid(f"{what}: name its reviewed chat template (templates/index.json), e.g. \"template\": "
+                          "\"qwen3\"; the template inside a model file is never used")  # fmt: skip
+        if str(d["template"]) not in templates.index():
+            raise Invalid(f"{what}: no reviewed chat template {d['template']!r}; there are: "
+                          f"{', '.join(sorted(templates.index()))}")  # fmt: skip
+        accepted = d.get("accept_template", [])
+        if not isinstance(accepted, list) or not all(SHA256.fullmatch(str(a)) for a in accepted):
+            raise Invalid(f"{what}: accept_template is a list of SHA-256 sums of shipped chat templates")
+        for part in ("model", "draft", "projector"):
+            if isinstance(d.get(part), dict) and PICKLE.search(str(d[part].get("url", "")).split("?")[0]):
+                raise Invalid(f"{what}: {part}: only GGUF files are used; this format can run code when loaded")
         models.append(
             Model(
                 id=d["id"],
@@ -207,6 +225,8 @@ def parse(raw: Any) -> Config:
                 default=bool(d.get("default", False)),
                 license=str(d["license"]),
                 tools=bool(d.get("tools", True)),
+                template=str(d["template"]),
+                accept_template=tuple(str(a) for a in accepted),
             )
         )
     if len({m.id for m in models}) != len(models):

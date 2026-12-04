@@ -100,7 +100,8 @@ def install_tool(paths: Paths) -> bool:
     """
     wanted = {
         p.relative_to(TOOL): p.read_bytes()
-        for p in [TOOL / "bin/service", *sorted((TOOL / "inference").glob("*.py"))]
+        for p in [TOOL / "bin/service", *sorted((TOOL / "inference").glob("*.py")),
+                  *sorted((TOOL / "templates").glob("*.j*"))]  # the reviewed chat templates, with their index
     }
     have = {
         p.relative_to(paths.tool): p.read_bytes()

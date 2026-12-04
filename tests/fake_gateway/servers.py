@@ -85,7 +85,14 @@ class Engine(Base):
             offered = self.models()
             self.send(200, {"memory_mb": 8192, "gpu": False, "fixed": False, "models": [
                 {"id": i, "offered": i in offered, "downloaded": i in offered, "fits": i != "qwen3.6-35b-a3b",
-                 "memory_mb": 1024, "size_bytes": 1000} for i in ("qwen3-0.6b", "qwen3.5-4b", "qwen3.6-35b-a3b")]})
+                 "memory_mb": 1024, "size_bytes": 1000, "template": "qwen3",
+                 **({"checks": {"result": "passed", "before": {"hugging_face_scan": {"status": "safe"}},
+                                "after": {"templates": {"default": {"sha256": "5da44855" + "0" * 56, "flags": []}}}}}
+                    if i == "qwen3-0.6b" else {})}
+                for i in ("qwen3-0.6b", "qwen3.5-4b", "qwen3.6-35b-a3b")],
+                "refused": {"evil": {"state": "failed", "error": "1 bytes after the end of the model data"}}})
+        elif self.path == "/control/v1/templates":
+            self.send(200, {"templates": [{"name": "chatml", "for": "any", "source": "here"}]})
         elif self.path == "/health":
             self.send(200, {"status": "ok"})
         else:
@@ -97,6 +104,12 @@ class Engine(Base):
         if not self.ok():
             return
         models = self.models()
+        if self.path == "/control/v1/models" and body.get("repository"):
+            if not str(body.get("file", "")).endswith(".gguf"):
+                return self.send(400, {"error": "only GGUF files are used; .bin can run code when loaded"})
+            self.server.state["hub"] = body
+            return self.send(202, {"id": body.get("id", "new"), "state": "downloading",
+                                   "pinned": {"revision": "c" * 40, "sha256": "d" * 64, "size": 10}})
         if self.path == "/control/v1/models":
             if body.get("id") not in ("qwen3-0.6b", "qwen3.5-4b", "qwen3.6-35b-a3b"):
                 return self.send(404, {"error": "the model table has no such model"})

@@ -31,10 +31,13 @@ KEYS = set(Path(args.api_key_file).read_text().split())
 
 
 def good(name):
+    """A model "loads" if it is a GGUF file not marked to fail, with a chat template file."""
     try:
-        return Path(MODELS[name]["model"]).read_bytes()[:4] == b"GGUF"
+        data = Path(MODELS[name]["model"]).read_bytes()
+        template = Path(MODELS[name]["chat-template-file"]).read_text()
     except (KeyError, OSError):
         return False
+    return data[:4] == b"GGUF" and b"fake.fails_to_load" not in data and "im_start" in template
 
 
 class Handler(BaseHTTPRequestHandler):

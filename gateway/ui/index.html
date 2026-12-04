@@ -51,8 +51,29 @@
 
     <section aria-labelledby="local-title">
       <h2 id="local-title">Local downloads</h2>
-      <p class="hint">Models of the model table. A download is checked against its SHA-256; the engine restarts to offer it.</p>
+      <p class="hint">Only GGUF files are used. Each file is checked before the engine may read it: its header before the download, then its size, SHA-256, layout and chat template. The engine uses a reviewed chat template, never the one inside the file. It restarts to offer a new model.</p>
       <div id="local"></div>
+      <div id="refused"></div>
+      <form id="hub-form" hidden>
+        <fieldset>
+          <legend>Add a GGUF file of Hugging Face</legend>
+          <label for="h-repo">Repository</label>
+          <input id="h-repo" name="repository" pattern="[\w.\-]+/[\w.\-]+" required placeholder="owner/name" aria-describedby="h-repo-hint">
+          <p id="h-repo-hint" class="hint">Its commit, size and SHA-256 are read from Hugging Face and pinned; a later change is refused.</p>
+          <label for="h-rev">Revision (optional)</label>
+          <input id="h-rev" name="revision" placeholder="main">
+          <label for="h-file">File</label>
+          <input id="h-file" name="file" required placeholder="model-Q4_K_M.gguf" aria-describedby="h-file-hint">
+          <p id="h-file-hint" class="hint">A .gguf file. Formats such as .bin, .pt, .pth or .ckpt (pickle) can run code when loaded and are refused.</p>
+          <label for="h-template">Chat template</label>
+          <select id="h-template" name="template" required aria-describedby="h-template-hint"></select>
+          <p id="h-template-hint" class="hint">A reviewed template of this service. Choose the model's family, or chatml as a generic one.</p>
+          <label for="h-id">Id (optional)</label>
+          <input id="h-id" name="id" pattern="[a-z0-9][a-z0-9.\-_]{0,63}" aria-describedby="h-id-hint">
+          <p id="h-id-hint" class="hint">Served as local:ID. Without one, it comes from the file name.</p>
+          <button type="submit">Check and download</button>
+        </fieldset>
+      </form>
     </section>
 
     <section aria-labelledby="subs-title">

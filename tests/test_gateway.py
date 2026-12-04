@@ -452,6 +452,19 @@ class Local(GatewayCase):
         self.assertNotIn("local:qwen3.5-4b", self.b.ids("local"))
         self.assertEqual(self.b.call("GET", "/admin/v1/local/models", key=KEY)[0], 401)
 
+    def test_a_file_of_hugging_face_goes_to_the_engine_which_checks_it(self) -> None:
+        found = self.b.admin("GET", "/local/models")[1]
+        self.assertIn("after the end", found["refused"]["local:evil"]["error"])
+        self.assertEqual(self.b.admin("GET", "/local/templates")[1]["templates"][0]["name"], "chatml")
+        asked = {"repository": "owner/repo", "file": "pytorch_model.bin", "template": "chatml", "secret": "x"}
+        status, found = self.b.admin("POST", "/local/models", asked)
+        self.assertEqual(status, 400)
+        self.assertIn("only GGUF", found["error"]["message"])
+        status, found = self.b.admin("POST", "/local/models", {**asked, "file": "m.gguf", "id": "local:mine"})
+        self.assertEqual((status, found["id"], found["pinned"]["size"]), (200, "local:mine", 10))
+        self.assertEqual(self.engine.state["hub"], {"repository": "owner/repo", "file": "m.gguf", "template": "chatml",
+                                                       "id": "mine"})  # only the fields it knows  # fmt: skip
+
     def test_the_engine_certificate_is_kept(self) -> None:
         self.b.ids()
         pinned = (self.b.s.state / "engine.pem").read_text()
