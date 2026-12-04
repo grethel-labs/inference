@@ -3,7 +3,7 @@
 Versions follow [docs/releasing.md](docs/releasing.md). While the version is `0.x`, any
 release may change the configuration, the commands or the container's interface.
 
-## Unreleased
+## 0.2.0 (2026-12-04)
 
 - **Gateway** (`ghcr.io/grethel-labs/inference-gateway`, [docs/gateway.md](docs/gateway.md)):
   one OpenAI-compatible API on port 9445 for local models (the engine), subscriptions
