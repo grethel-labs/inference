@@ -159,8 +159,14 @@ def main() -> int:
     check("slots are not shown", status != 200, status)
     status, _ = client.call(f"/props?model={args.model}", {"chat_template": "x"})
     check("properties cannot be changed", status != 200, status)
-    status, body = client.call("/", key=None)
-    check("there is no web UI", status != 200 or b"<html" not in body.lower(), status)
+    if args.gateway:  # its management page is meant to be there, behind the admin password
+        status, _ = client.call("/admin/v1/status", key=None)
+        check("the management API needs the admin password, not nothing", status == 401, status)
+        status, _ = client.call("/admin/v1/status")
+        check("the management API needs the admin password, not the client's key", status == 401, status)
+    else:
+        status, body = client.call("/", key=None)
+        check("there is no web UI", status != 200 or b"<html" not in body.lower(), status)
 
     # A key holder asks the server to download a model: it must not get one.
     before = sorted(listed)

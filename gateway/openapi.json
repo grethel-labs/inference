@@ -378,6 +378,37 @@
     }
    }
   },
+  "/health": {
+   "get": {
+    "summary": "Up or not, without a key and without anything else: {\"status\": \"ok\"}",
+    "tags": [
+     "model API"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": []
+   }
+  },
   "/admin/v1/openapi.json": {
    "get": {
     "summary": "This document",

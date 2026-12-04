@@ -53,6 +53,7 @@ For both:
 | `INFERENCE_PRUNE` | `1`: after a healthy start, delete model files the configuration no longer names (default `0`) |
 | `INFERENCE_START_SECONDS` | how long the default model may take to load and answer (default 1800) |
 | `INFERENCE_VULKAN_DEVICES` | Vulkan device numbers for llama.cpp, e.g. `0`. Default: every GPU it finds; a software renderer only when named here. |
+| `INFERENCE_CONTROL_PORT` | a second HTTPS port (e.g. 9446) for the gateway's control API, with the same certificate and the client's key: the model table, downloads with progress and the checks of each file, GGUF files of Hugging Face, removal. Off without it. Models added there are kept in `/data/state` (`added.json`, `custom.json`). |
 
 Nothing else from the environment reaches llama.cpp: it is started with a fixed, short
 environment, so `LLAMA_ARG_…` variables and proxy settings do not apply to it.
@@ -60,8 +61,12 @@ environment, so `LLAMA_ARG_…` variables and proxy settings do not apply to it.
 ## What happens at start
 
 1. The configuration is checked. Invalid: exit code 2, nothing is touched.
-2. Model files that are missing are downloaded to `/data/models/<sha256>.gguf`, resuming
-   a partial file, and kept only if size and SHA-256 match.
+2. Model files are checked ([model-files.md](model-files.md)): a missing one is read in
+   part by range requests, then downloaded into `/data/models/.quarantine/` (resuming a
+   partial file), checked whole there, and only then moved to
+   `/data/models/<sha256>.gguf`. A file that fails is deleted and the reason recorded
+   (`/data/models/.screening.json`). The reviewed chat templates of the models are
+   copied to `/data/state/templates/`; the engine uses them, never a file's own.
 3. On the first start: the service's own key, the given key if there is one, a
    certificate authority and a server certificate for `INFERENCE_NAMES`. On later starts:
    a server certificate with less than 60 days left is renewed (also checked every 12

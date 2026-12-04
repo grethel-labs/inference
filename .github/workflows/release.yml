@@ -1,6 +1,7 @@
 name: Release
 # A tag vX.Y.Z on a commit of main builds, tries, signs and publishes the images
-# ghcr.io/grethel-labs/inference:X.Y.Z and :X.Y.Z-vulkan and a GitHub release.
+# ghcr.io/grethel-labs/inference:X.Y.Z and :X.Y.Z-vulkan, the gateway
+# ghcr.io/grethel-labs/inference-gateway:X.Y.Z, and a GitHub release.
 # docs/releasing.md says how a version is chosen and how to check what was published.
 on:
   push:
@@ -12,6 +13,7 @@ concurrency:
   cancel-in-progress: false
 env:
   IMAGE: ghcr.io/grethel-labs/inference
+  GATEWAY: ghcr.io/grethel-labs/inference-gateway
 jobs:
   build:
     name: Build ${{ matrix.variant }}
@@ -22,11 +24,12 @@ jobs:
       packages: write
     strategy:
       matrix:
-        variant: [cpu, vulkan]
+        variant: [cpu, vulkan, gateway]
     outputs:
       version: ${{ steps.version.outputs.version }}
       cpu: ${{ steps.digest.outputs.cpu }}
       vulkan: ${{ steps.digest.outputs.vulkan }}
+      gateway: ${{ steps.digest.outputs.gateway }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,12 +57,12 @@ jobs:
         id: push
         with:
           context: .
-          file: container/Dockerfile
+          file: ${{ matrix.variant == 'gateway' && 'container/gateway.Dockerfile' || 'container/Dockerfile' }}
           platforms: linux/amd64,linux/arm64
           build-args: |
             BACKEND=${{ matrix.variant }}
             VERSION=${{ steps.version.outputs.version }}
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ matrix.variant == 'gateway' && env.GATEWAY || env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           # Provenance and SBOM are made and attested in the publish job.
           provenance: false
           sbom: false
@@ -98,9 +101,38 @@ jobs:
           docker pull --quiet "$IMAGE@$DIGEST"
           scripts/ci-container.sh "$IMAGE@$DIGEST" "$VARIANT"
 
+  try-gateway:
+    name: Try the gateway with the engine on ${{ matrix.runner }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The pushed gateway and engine, sealed, behind the allowlist proxy
+        env:
+          GW: ${{ needs.build.outputs.gateway }}
+          CPU: ${{ needs.build.outputs.cpu }}
+        run: |
+          docker pull --quiet "$GATEWAY@$GW"
+          docker pull --quiet "$IMAGE@$CPU"
+          scripts/ci-gateway.sh "$GATEWAY@$GW" "$IMAGE@$CPU"
+
   publish:
     name: Sign and publish
-    needs: [build, try]
+    needs: [build, try, try-gateway]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -112,6 +144,7 @@ jobs:
       VERSION: ${{ needs.build.outputs.version }}
       CPU: ${{ needs.build.outputs.cpu }}
       VULKAN: ${{ needs.build.outputs.vulkan }}
+      GW: ${{ needs.build.outputs.gateway }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -134,8 +167,9 @@ jobs:
         run: |
           docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$CPU"
           docker buildx imagetools create --tag "$IMAGE:$VERSION-vulkan" "$IMAGE@$VULKAN"
+          docker buildx imagetools create --tag "$GATEWAY:$VERSION" "$GATEWAY@$GW"
       - name: Sign (Sigstore, keyless)
-        run: cosign sign --yes "$IMAGE@$CPU" "$IMAGE@$VULKAN"
+        run: cosign sign --yes "$IMAGE@$CPU" "$IMAGE@$VULKAN" "$GATEWAY@$GW"
       - name: SBOM (CycloneDX) per image and architecture, attested to the image
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
@@ -149,6 +183,11 @@ jobs:
               cosign attest --yes --type cyclonedx --predicate "$file" "$IMAGE@$digest"
             done
           done
+          for arch in amd64 arm64; do
+            file="out/inference-gateway-$VERSION-$arch.cdx.json"
+            "$SYFT" scan "registry:$GATEWAY@$GW" --platform "linux/$arch" --output "cyclonedx-json=$file"
+            cosign attest --yes --type cyclonedx --predicate "$file" "$GATEWAY@$GW"
+          done
       - name: Provenance (cpu)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -161,15 +200,21 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ needs.build.outputs.vulkan }}
           push-to-registry: true
+      - name: Provenance (gateway)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.GATEWAY }}
+          subject-digest: ${{ needs.build.outputs.gateway }}
+          push-to-registry: true
       - name: Check what was published, the way docs/releasing.md says
         run: |
           identity="https://github.com/grethel-labs/inference/.github/workflows/release.yml@refs/tags/v$VERSION"
           issuer=https://token.actions.githubusercontent.com
-          for digest in "$CPU" "$VULKAN"; do
-            cosign verify "$IMAGE@$digest" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" > /dev/null
-            cosign verify-attestation "$IMAGE@$digest" --type cyclonedx \
+          for ref in "$IMAGE@$CPU" "$IMAGE@$VULKAN" "$GATEWAY@$GW"; do
+            cosign verify "$ref" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" > /dev/null
+            cosign verify-attestation "$ref" --type cyclonedx \
               --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" > /dev/null
-            gh attestation verify "oci://$IMAGE@$digest" --repo grethel-labs/inference > /dev/null
+            gh attestation verify "oci://$ref" --repo grethel-labs/inference > /dev/null
           done
           echo "signatures, SBOM attestations and provenance verify"
       - name: Adapter manifests with this release's images
@@ -178,6 +223,16 @@ jobs:
             file=${pair%%:*}; ref=${pair#*:}
             sed -E "s|^( *image: $IMAGE):.*|\1:$ref|; s|^version: .*|version: \"$VERSION\"|" "integration/opstend/$file" > "out/opstend-$file"
             grep -q "image: $IMAGE:$ref" "out/opstend-$file"
+          done
+          # The gateway's manifests name the gateway and, except the remote one, an engine.
+          for pair in "inference-gateway.yaml:$VERSION@$CPU" "inference-gateway-vulkan.yaml:$VERSION-vulkan@$VULKAN" \
+                      "inference-gateway-remote.yaml:"; do
+            file=${pair%%:*}; ref=${pair#*:}
+            sed -E "s|^( *image: $GATEWAY):.*|\1:$VERSION@$GW|; s|^( *image: $IMAGE):.*|\1:$ref|; s|^version: .*|version: \"$VERSION\"|" \
+              "integration/opstend/$file" > "out/opstend-$file"
+            grep -q "image: $GATEWAY:$VERSION@$GW" "out/opstend-$file"
+            [ -z "$ref" ] || grep -q "image: $IMAGE:$ref" "out/opstend-$file"
+            if grep -q unreleased "out/opstend-$file"; then echo "$file: an image is left unreleased"; exit 1; fi
           done
           cp models/table.json out/models-table.json
       - name: GitHub release
@@ -192,6 +247,7 @@ jobs:
           | --- | --- | --- |
           | CPU | \`$IMAGE:$VERSION\` | \`$CPU\` |
           | Vulkan | \`$IMAGE:$VERSION-vulkan\` | \`$VULKAN\` |
+          | Gateway | \`$GATEWAY:$VERSION\` | \`$GW\` |
 
           Both for amd64 and arm64, with llama.cpp $(python3 -c 'import json; e=json.load(open("container/engine.json")); print(e["build"], "(" + e["release"] + ")")').
           Signed with Sigstore; a CycloneDX SBOM per architecture and build provenance are attached to

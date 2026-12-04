@@ -57,7 +57,7 @@ settings:
     required: true
     env: INFERENCE_MODELS
     service: engine
-    help: From the model table; downloaded at the first start and checked against its SHA-256. More can be downloaded on the management page.
+    help: From the model table; downloaded at the first start and checked (GGUF structure, size, SHA-256) before the engine reads it. More can be added on the management page.
   - name: context
     label: Context window of local models in tokens
     type: number

@@ -9,8 +9,9 @@ paths and volumes, the commands and their JSON output, and the model table's for
 - While the version is `0.x`, any release may change these; the changelog says so.
 - The llama.cpp build in the image and the entries of the model table are content, not
   interface: a release of any size may change them. The changelog names the build.
-- The image tags are the version: `X.Y.Z` (CPU) and `X.Y.Z-vulkan`. There is no `latest`
-  and no moving tag; use a tag with its digest.
+- The image tags are the version: `X.Y.Z` (CPU) and `X.Y.Z-vulkan`, and the gateway
+  `ghcr.io/grethel-labs/inference-gateway:X.Y.Z`. There is no `latest` and no moving tag;
+  use a tag with its digest.
 
 ## Making a release
 
@@ -20,12 +21,15 @@ paths and volumes, the commands and their JSON output, and the model table's for
 
 [release.yml](../.github/workflows/release.yml) then: refuses a tag that is not the
 version in the code, has no changelog section or is not on `main`; builds both images
-for amd64 and arm64 and pushes them by digest; runs
-[scripts/ci-container.sh](../scripts/ci-container.sh) against the pushed images on amd64
-and arm64 runners; and only then sets the tags, signs, attaches SBOMs and provenance,
+and the gateway for amd64 and arm64 and pushes them by digest; runs
+[scripts/ci-container.sh](../scripts/ci-container.sh) against the pushed images and
+[scripts/ci-gateway.sh](../scripts/ci-gateway.sh) against the pushed gateway with the CPU
+engine, on amd64 and arm64 runners; and only then sets the tags, signs, attaches SBOMs and provenance,
 verifies all of it again, and creates the GitHub release with the changelog section,
 the image digests, the SBOM files, the model table and the OpsTend adapter manifests
-with the images pinned by tag and digest. Versions `0.x` are marked as pre-releases.
+with the images pinned by tag and digest (`opstend-adapter*.yaml` and
+`opstend-inference-gateway*.yaml`; the gateway's manifests in the repository name
+`:unreleased` images until then, and the release refuses to leave one). Versions `0.x` are marked as pre-releases.
 
 3. When the release exists: copy its two adapter manifests (`opstend-adapter*.yaml`,
    with the image digests) over `integration/opstend/adapter*.yaml`. The checks take the

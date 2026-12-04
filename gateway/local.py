@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import ssl
 import tempfile
 import threading
@@ -88,7 +89,14 @@ class Engine(Source):
     def connect(self, timeout: float, port: int | None = None) -> http.client.HTTPSConnection:
         connection = http.client.HTTPSConnection(self.host, port or self.port, timeout=timeout, context=self._context())
         try:
-            connection.connect()
+            for attempt in range(3):  # a container network's name server sometimes misses one lookup
+                try:
+                    connection.connect()
+                    break
+                except socket.gaierror:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.5)
             assert connection.sock is not None
             shown = connection.sock.getpeercert(binary_form=True)
             if not shown:

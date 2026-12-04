@@ -10,6 +10,17 @@ llama-server (router) ── --models-preset …/models.ini
 llama-server (child) ── model file (by SHA-256) [+ draft head] ── CPU or GPU (Vulkan; ROCm and CUDA can be named, not tried)
 ```
 
+Beside it, optionally, the gateway ([gateway.md](gateway.md)): the only published port
+(9445), the OpenAI API for local, subscription and cloud models, and the management
+page. It reaches the engine in the application's network on 9444 (the model API) and
+9446 (the engine's control API), with the engine's key.
+
+```
+client ─ HTTPS 9445 ─▶ gateway ─┬─ 9444, 9446 ─▶ engine (above)
+                                ├─ Codex / Antigravity / Ollama (official CLIs, signed in)
+                                └─ cloud APIs with a key        ── all out through the allowlist proxy
+```
+
 Two ways to run the same thing, from the same code:
 
 | | Host (`bin/service`) | Container (`bin/container`, `inference` in the image) |
@@ -29,6 +40,11 @@ Two ways to run the same thing, from the same code:
 - `inference/render.py`: turns a configuration into the preset file, the server's
   arguments (the same for host and container), the systemd units and the nftables fence.
 - `inference/files.py`: checked, resumable downloads and the engine archive; atomic writes.
+- `inference/gguf.py`, `inference/screen.py`: the checks of every model file before the
+  engine may read it ([model-files.md](model-files.md)); `inference/templates.py` and
+  `templates/`: the reviewed chat templates.
+- `inference/control.py`: the engine's control API for the gateway (container only).
+- `gateway/`: the gateway; `bin/gateway` its entry point.
 - `inference/certs.py`: the authority and the server certificate (through `openssl`).
 - `inference/keys.py`: one key per client; llama.cpp gets a file with keys only.
 - `inference/backup.py`: keys and certificates as one archive, checked before restore.
@@ -47,7 +63,9 @@ Engine releases in `/opt/inference/engine/<build>-<backend>-<arch>-<sha>`;
 `/opt/inference/current` points at the active one, so an engine change is a new folder
 and a switch, and going back is switching again. A copy of this tool in
 `/opt/inference/tool` for the renewal timer. Models in
-`/var/lib/inference/models/<sha256>.gguf`. In `/etc/inference`: `api-keys` (`name key`
+`/var/lib/inference/models/<sha256>.gguf`, checked in `models/.quarantine/` (root only;
+the unit makes it inaccessible) before they are moved there; the results in
+`models/.screening.json`. The reviewed chat templates in `/etc/inference/templates/`. In `/etc/inference`: `api-keys` (`name key`
 lines, 0600, root; llama.cpp receives only the keys, through a systemd credential),
 `ca.crt`, `ca.key`, `tls.crt`, `tls.key`, `models.ini`, `fence.nft`, and `applied.json`,
 the configuration that last ran healthy.

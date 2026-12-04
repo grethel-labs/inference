@@ -5,6 +5,22 @@ release may change the configuration, the commands or the container's interface.
 
 ## Unreleased
 
+- **Gateway** (`ghcr.io/grethel-labs/inference-gateway`, [docs/gateway.md](docs/gateway.md)):
+  one OpenAI-compatible API on port 9445 for local models (the engine), subscriptions
+  (Codex, Gemini through Google's Antigravity CLI, Ollama) and cloud APIs with a key;
+  `GET /v1/models?scope=`, aliases such as `local:high` with scores, an admin API with
+  an OpenAPI document and a management page at `/ui/`. OpsTend adapters
+  `inference-gateway.yaml`, `-vulkan.yaml` and `-remote.yaml`. Not tried with real
+  subscription or cloud accounts.
+- **Model files are checked before the engine reads them**
+  ([docs/model-files.md](docs/model-files.md)): only GGUF; the header by range requests
+  before the download; the whole file in quarantine; refusals recorded and shown.
+- **Every model names a reviewed chat template** (`template`, from [templates/](templates/index.json));
+  the engine never uses the template inside a file. Configurations without one are
+  refused: add `"template"` to each model.
+- The engine has a control API (`INFERENCE_CONTROL_PORT`) for the gateway: the model
+  table, downloads with progress, GGUF files of Hugging Face pinned through its API.
+
 - `health` and `bench` wait up to half an hour for a chat answer instead of ten minutes:
   a long prompt on a CPU takes minutes.
 - The checks try the move from the released image to the image being built and back, on
