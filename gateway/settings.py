@@ -115,8 +115,8 @@ def load(env: dict[str, str] | None = None, need_key: bool = True) -> Settings:
     if not names or not all(NAME.fullmatch(n) for n in names):
         raise Invalid("GATEWAY_NAMES: names and addresses the client uses, separated by commas")
     backends = tuple(b.strip() for b in env.get("GATEWAY_BACKENDS", ",".join(BACKENDS)).split(",") if b.strip())
-    if not backends or not set(backends) <= set(BACKENDS):
-        raise Invalid(f"GATEWAY_BACKENDS: some of {', '.join(BACKENDS)}, separated by commas")
+    if not set(backends) <= set(BACKENDS):
+        raise Invalid(f"GATEWAY_BACKENDS: some of {', '.join(BACKENDS)}, separated by commas, or empty for none")
     opt = Path(env.get("GATEWAY_OPT", "/opt/gateway"))
     agy = env.get("GATEWAY_AGY", "")
     return Settings(

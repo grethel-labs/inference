@@ -1,0 +1,262 @@
+# Interfaces and compatibility
+
+Every interface other programs and people rely on, the standard it follows, and what
+stays stable. [tests/test_contract.py](../tests/test_contract.py) reads the names below
+from the code and compares them with [tests/contract.json](../tests/contract.json): a
+name that is removed or renamed fails the checks, and so does a new one nobody added
+on purpose.
+
+## Overview
+
+| Interface | Where | Standard | Details |
+| --- | --- | --- | --- |
+| Model API of the engine | port 9444, HTTPS | OpenAI's Chat Completions, Models and Embeddings API; Anthropic's Messages API (both as llama.cpp's server implements them); Prometheus text format for `/metrics` | [Model API of the engine](#model-api-of-the-engine) |
+| Model API of the gateway | port 9445, HTTPS, `/v1/` | OpenAI's Chat Completions and Models API, OpenAI's error object | [gateway.md](gateway.md#the-model-api-the-clients-key) |
+| Management API of the gateway | port 9445, `/admin/v1/` | OpenAPI 3.1 ([gateway/openapi.json](../gateway/openapi.json), served at `/admin/v1/openapi.json`) | [gateway.md](gateway.md#the-management-api-the-admin-password) |
+| Management page of the gateway | port 9445, `/ui/` | HTML with a Content Security Policy (W3C CSP Level 3), cookies per RFC 6265 with `SameSite=Strict` | [gateway.md](gateway.md#the-management-api-the-admin-password) |
+| Control API of the engine | `INFERENCE_CONTROL_PORT`, HTTPS | JSON over HTTP (RFC 8259, RFC 9110) | [Control API of the engine](#control-api-of-the-engine) |
+| Host commands | `bin/service` | the Grethel Labs service contract ([service.yaml](../service.yaml), `schemaVersion: v0alpha1`) | [operations.md](operations.md), [below](#commands) |
+| Container commands | `inference` in the image (`bin/container`) | as the host's | [container.md](container.md#commands) |
+| Gateway commands | `gateway` in the gateway image (`bin/gateway`) | one JSON object per command | [below](#commands) |
+| Host configuration | a JSON file | JSON (RFC 8259), strictly parsed | [below](#configuration-file-of-a-host) |
+| Environment | the images | POSIX environment; `NAME_FILE` for secrets, the convention of Docker's official images | [below](#environment-variables) |
+| Model table | [models/table.json](../models/table.json) | JSON, `schema: 1` | [below](#model-table) |
+| Model files | downloads | GGUF (ggml's format specification), pinned by SHA-256 (FIPS 180-4) | [model-files.md](model-files.md) |
+| OpsTend adapters | [integration/opstend/](../integration/opstend/) | OpsTend's adapter manifest ([adapter.schema.json](../integration/opstend/adapter.schema.json), from OpsTend 0.36.0) and its `ai-model` contract | [integration/opstend/README.md](../integration/opstend/README.md), [below](#opstend-adapters) |
+| Images | `ghcr.io/grethel-labs/inference`, `…/inference-gateway` | OCI images; Sigstore signatures; CycloneDX SBOMs; SLSA build provenance through GitHub's attestations | [releasing.md](releasing.md) |
+| Versions | `inference/__init__.py`, tags `vX.Y.Z` | Semantic Versioning 2.0.0 | [Compatibility](#compatibility) |
+
+Common to every HTTPS port: TLS 1.2 or newer (RFC 5246, RFC 8446), certificates per
+RFC 5280 in PEM (RFC 7468), keys as `Authorization: Bearer KEY` (RFC 6750), JSON bodies
+(RFC 8259), streaming as server-sent events (WHATWG HTML, "Server-sent events"), times
+in UTC as RFC 3339.
+
+## Model API of the engine
+
+llama.cpp's server, unchanged; every path needs a key except `GET /health`.
+
+| Path | Standard |
+| --- | --- |
+| `POST /v1/chat/completions` | OpenAI Chat Completions, with `tools`, `tool_choice` and `stream` |
+| `GET /v1/models` | OpenAI Models (list) |
+| `POST /v1/embeddings` | OpenAI Embeddings, for a model with the option `embedding` |
+| `POST /v1/messages` | Anthropic Messages |
+| `GET /metrics?model=ID` | Prometheus text exposition format 0.0.4 |
+| `GET /health` | `{"status": "ok"}` when the server answers, without a key |
+
+The `model` field names a model of the configuration by its `id`. What llama.cpp offers
+beyond these paths belongs to the pinned llama.cpp build and changes with it; `/slots`,
+changing `/props` and the web UI are off. Unauthenticated requests get 401.
+
+## Control API of the engine
+
+For the gateway of the same application; off unless `INFERENCE_CONTROL_PORT` is set. It
+uses the engine's certificate and only the key of `INFERENCE_API_KEY`; every route
+answers 401 without it. Bodies are JSON of at most 64 KiB. Errors are
+`{"error": "what to do"}` with the HTTP status.
+
+| Route | |
+| --- | --- |
+| `GET /control/v1/models` | the model table: per model `downloaded`, `offered`, `fits`, `download` (progress), `checks`; `refused`; `malware_scan` |
+| `POST /control/v1/models` | `{"id": …}` of the table, or `{"repository", "revision", "file", "template"[, "id", "accept_template"]}` of Hugging Face: 202, the download runs |
+| `DELETE /control/v1/models/{id}` | no longer offered, its files deleted |
+| `GET /control/v1/templates` | the reviewed chat templates |
+
+## Gateway
+
+The model API (`GET /v1/models`, `POST /v1/chat/completions`; `/models` and
+`/chat/completions` are the same for clients whose base address lacks `/v1`), `GET
+/health`, and the management API under `/admin/v1/` are described in
+[gateway.md](gateway.md) and, field by field, in [gateway/openapi.json](../gateway/openapi.json):
+`GET /admin/v1/status`, `/admin/v1/health`, `/admin/v1/errors`, `/admin/v1/models`,
+`POST /admin/v1/models/{id}/settings`, `/admin/v1/models/{id}/check`,
+`/admin/v1/models/{id}/load`, `/admin/v1/models/{id}/unload`, `POST /admin/v1/engine/trust`,
+`GET`/`POST /admin/v1/local/models`, `DELETE /admin/v1/local/models/{id}`,
+`GET /admin/v1/local/templates`, `GET /admin/v1/subscriptions`,
+`POST /admin/v1/subscriptions/{backend}/sign-in`, `/admin/v1/subscriptions/{backend}/code`,
+`/admin/v1/subscriptions/{backend}/sign-out`, `GET`/`POST /admin/v1/connections`,
+`GET /admin/v1/connections/presets`, `DELETE /admin/v1/connections/{id}`,
+`POST`/`DELETE /admin/v1/session`, `GET /admin/v1/openapi.json`.
+
+Each route takes exactly one kind of credential: `/v1/` the client's key
+(`GATEWAY_API_KEY`), `/admin/v1/` the admin password (`GATEWAY_ADMIN_PASSWORD`) or the
+page's session; `GET /health`, `GET /admin/v1/openapi.json` and the session itself need
+none. The checks try every route of the OpenAPI document without a credential and with
+each wrong one.
+
+**Errors** are OpenAI's error object, `{"error": {"message", "type", "param", "code"}}`,
+with the HTTP status. The message says what to do; the `code` is stable:
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `invalid_api_key`, `invalid_admin_password` | 401 | the credential is missing or wrong |
+| `csrf` | 403 | a change through the page's session without the header `X-Gateway-UI: 1` |
+| `model_not_allowed` | 403 | the key's `GATEWAY_KEY_SCOPE` does not reach the model's class |
+| `model_required`, `messages_required`, `invalid_model`, `invalid_scope`, `invalid_json`, `invalid_request` | 400 | the request is incomplete or malformed |
+| `tools_unsupported` | 400 | the Codex and Antigravity CLIs answer in text only |
+| `context_length_exceeded` | 400 | the conversation is longer than the backend takes |
+| `model_not_found`, `model_hidden` | 404 | the model is gone, or hidden by the administrator |
+| `not_found`, `unknown_backend`, `no_engine` | 404 | no such route, subscription backend, or engine |
+| `not_local` | 400 | load and unload are for local models |
+| `request_too_large` | 413 | a body over 8 MiB |
+| `method_not_allowed` | 405 | `/admin/v1/session` takes POST and DELETE |
+| `busy`, `quota_exhausted` | 429 | the backend's queue is full; the plan's or provider's limit is reached |
+| `not_signed_in`, `alias_unresolved`, `connection_broken` | 503 | sign in first; no model stands for the alias; the connection's key cannot be decrypted |
+| `timeout` | 504 | no answer within `GATEWAY_TIMEOUT` |
+| `backend_failed`, `upstream_error`, `upstream_down`, `engine_down`, `engine_error`, `engine_control`, `engine_untrusted`, `sign_in_failed` | 502 (or the upstream's 4xx) | a backend, provider or the engine failed; the message names it |
+| `invalid_settings`, `invalid_id`, `invalid_kind`, `invalid_url`, `invalid_key`, `invalid_ca`, `invalid_models`, `invalid_code`, `no_code_needed` | 400 | a management request with a wrong field |
+| `no_sign_in` | 409 | a code was sent while no Google sign-in waits for one |
+| `internal_error`, `gateway_error` | 500, other | the gateway failed; its log says why |
+
+**Fields** of `GET /v1/models`: OpenAI's `id`, `object`, `created`, `owned_by`, then
+`class`, `backend`, `tools`, `available`, `context_tokens`, `loaded`, `size_bytes`,
+`memory_mb`, `default`, `scores` (`performance`, `price`, `price_performance`),
+`in_aliases`, `visible`; an alias has `alias` and `resolves_to`. `GET /admin/v1/models`
+adds `scored_by`. A field without a value is left out.
+
+## Commands
+
+All print one JSON object with `--format json` (the gateway's always). Exit codes: 0
+done, 1 failed (also unhealthy, or an upgrade that went back), 2 invalid configuration,
+3 not applicable here.
+
+- **`bin/service OPERATION --config PATH`** (host): `validate`, `plan`, `apply`,
+  `upgrade`, `status`, `health`, `bench`, `models`, `key`, `connect`, `certificate`,
+  `backup`, `restore`, `destroy`. Options: `--model`, `--load`, `--unload`, `--add`,
+  `--revoke`, `--list`, `--client`, `--purge`, `--prune`, `--renew`, `--renew-if-due`,
+  `--new-authority`, `--to`, `--from`.
+- **`inference OPERATION`** (engine image): `run` (the default), `validate`, `fetch`,
+  `status`, `health`, `bench`, `models`, `key`, `connect`, `certificate`, `backup`,
+  `restore`, `prune`, with the same options.
+- **`gateway OPERATION`** (gateway image): `run` (the default), `connection`,
+  `sign-in BACKEND`, `sign-in-code gemini CODE`, `sign-in-status`, `sign-out BACKEND`,
+  `status`, `health`. `BACKEND` is `codex`, `gemini` or `ollama`.
+
+`build-engine`, `build-scanner` and `build-tools` run while an image is built; they are
+not part of the interface.
+
+`connect` and the gateway's `connection` print the object a client needs:
+`{"api": "openai", "url", "ca_pem", "models": [{"id", "context_tokens", "tools",
+"default"}]}`, from `connect` also `client` and `api_key`, from the gateway also each
+model's `class`.
+
+## Configuration file of a host
+
+JSON, every key checked; an unknown key is refused with its name.
+
+- top level: `service` (`"inference"`), `environment`, `engine`, `listen`, `models`;
+  optional `models_max`, `defaults`, `malware_scan` (`"off"` or `"on"`);
+- `engine`: `name` (`"llama.cpp"`), `build`, `backend`, `arch`, `sha256`;
+- `listen`: `host`, `port`, `names`, `allow_from`;
+- each model: `id`, `model`, `license`; optional `draft`, `projector`, `options`,
+  `default`, `tools`, `template` (required in practice: a model without one is refused
+  with the reason), `accept_template`;
+- each file (`model`, `draft`, `projector`): `url`, `sha256`, `size`.
+
+`defaults` and each model's `options` take only these llama.cpp options (the
+allowlist of [inference/config.py](../inference/config.py)): `ctx-size`, `n-gpu-layers`,
+`flash-attn`, `batch-size`, `ubatch-size`, `threads`, `threads-batch`, `parallel`,
+`kv-unified`, `cache-type-k`, `cache-type-v`, `cache-reuse`, `cache-ram`,
+`ctx-checkpoints`, `spec-type`, `spec-draft-n-max`, `spec-draft-n-min`,
+`n-gpu-layers-draft`, `mmap`, `mlock`, `reasoning`, `reasoning-effort`,
+`reasoning-budget`, `n-predict`, `fit`, `sleep-idle-seconds`, `embedding`, `pooling`.
+The names are stable; what llama.cpp does with a value belongs to its build.
+
+## Environment variables
+
+**Engine image** ([container.md](container.md#configuration)): `INFERENCE_MODELS`,
+`INFERENCE_CONTEXT`, `INFERENCE_MODELS_MAX`, `INFERENCE_THREADS`, `INFERENCE_CONFIG`,
+`INFERENCE_NAMES`, `INFERENCE_CLIENT`, `INFERENCE_API_KEY` or `INFERENCE_API_KEY_FILE`,
+`INFERENCE_TLS_CERT` / `INFERENCE_TLS_CERT_FILE` and `INFERENCE_TLS_KEY` /
+`INFERENCE_TLS_KEY_FILE`, `INFERENCE_PORT`, `INFERENCE_HOST`, `INFERENCE_GO_BACK`,
+`INFERENCE_PRUNE`, `INFERENCE_START_SECONDS`, `INFERENCE_VULKAN_DEVICES`,
+`INFERENCE_MALWARE_SCAN`, `INFERENCE_CONTROL_PORT`.
+
+**Gateway image** ([gateway.md](gateway.md#settings-environment)): `GATEWAY_API_KEY`,
+`GATEWAY_ADMIN_PASSWORD`, `GATEWAY_SECRET_KEY` (each also as `GATEWAY_API_KEY_FILE`,
+`GATEWAY_ADMIN_PASSWORD_FILE`, `GATEWAY_SECRET_KEY_FILE`), `GATEWAY_NAMES`,
+`GATEWAY_ENGINE_URL`, `GATEWAY_ENGINE_KEY` or `GATEWAY_ENGINE_KEY_FILE`,
+`GATEWAY_ENGINE_CONTROL_PORT`, `GATEWAY_DEFAULT_SCOPE`, `GATEWAY_KEY_SCOPE`,
+`GATEWAY_BACKENDS`, `GATEWAY_TIMEOUT`, `GATEWAY_QUEUE`, `GATEWAY_PORT` (9445),
+`GATEWAY_HOST` (`0.0.0.0`), `GATEWAY_DATA` (`/data`).
+
+**Not part of the interface**, for the tests and the image builds:
+`INFERENCE_DATA`, `INFERENCE_ENGINE`, `INFERENCE_RUN`, `INFERENCE_TABLE`, `INFERENCE_HUB`,
+`GATEWAY_OPT`, `GATEWAY_CODEX`, `GATEWAY_OLLAMA`, `GATEWAY_AGY`, `GATEWAY_OLLAMA_PORT`,
+`GATEWAY_OLLAMA_CATALOG`, `GATEWAY_GOOGLE_SETTINGS`, `GATEWAY_CONTROL_HOST`. They may
+change in any release.
+
+Both images also take `HTTPS_PROXY` (and `NO_PROXY`) for their downloads; llama.cpp
+never sees it.
+
+## Model table
+
+[models/table.json](../models/table.json): `{"schema": 1, "models": [...]}`; each entry
+has `id`, `name`, `purpose`, `repository`, `revision`, `file`, `size`, `sha256`,
+`license`, `context`, `context_max`, `needs` (`memory_mb`, `gpu`), `tools`, `checked`,
+`template`, and optionally `options`, `draft`, `note`, `accept_template`. The format is
+stable; the entries are content (see below).
+
+## OpsTend adapters
+
+Five manifests in [integration/opstend/](../integration/opstend/), each `provides:
+[ai-model]`. Stable: the adapter ids, the setting names with their variables and types,
+the action ids, the services' ports and volume paths.
+
+| Manifest (id) | Settings | Actions |
+| --- | --- | --- |
+| `adapter.yaml`, `adapter-vulkan.yaml` (`inference`, `inference-vulkan`) | `model`, `names`, `context`, `malware_scan`, `api_key` | `connection` |
+| `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama` |
+| `inference-gateway-remote.yaml` (`inference-gateway-remote`) | `names`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key` | as above |
+
+The model ids a setting offers as options (`qwen3.5-4b`, `qwen3-0.6b`) stay in the model
+table while the setting offers them.
+
+## Compatibility
+
+Versions follow Semantic Versioning 2.0.0. In versions 0.x any release may change the
+interface, and the changelog says how. For versions 1.0.0 and later:
+
+**Stable** within a major version: everything this page names, that is
+
+- the paths, methods, credentials, request fields, response fields and error `code`s of
+  the gateway's model and management APIs ([gateway/openapi.json](../gateway/openapi.json))
+  and of the engine's control API;
+- the model API paths of the engine listed above;
+- the commands, their options, their JSON output fields and the exit codes;
+- the configuration file's keys and the names of the allowlisted llama.cpp options;
+- the environment variables of both images, except those named as not part of it;
+- the model table's format;
+- the OpsTend adapters' ids, settings (name, variable, type, offered options), actions,
+  ports and volume paths;
+- the images' names, user (10001), ports (9444, 9446, 9445), volume paths (`/data`,
+  `/data/models`, `/data/state`) and that the state of one version is read by the next.
+
+A **minor** version may add: routes, fields, error codes, commands, options, variables,
+settings, adapter actions, models of the table. A client ignores fields it does not know.
+A **patch** version fixes without adding to the interface.
+
+**Not part of it, and changed in any release:** the llama.cpp build in the image and
+what it does beyond the paths above; the model table's entries other than the
+adapters' options, the scores and the rules behind aliases (`local:high` may stand for
+another model after an update; OpsTend uses explicit ids for that reason); the versions
+of Codex, Ollama, Antigravity and ClamAV; the wording of messages (the `code` is
+stable); the log's lines; the management page's layout; the variables named as not
+part of the interface.
+
+**Security comes first.** A check that refuses what was accepted before (a model file,
+a template, a request) may arrive in any release when it closes a hole; the changelog
+says what changed and what to do.
+
+**Deprecation.** Something stable is deprecated before it is removed: the changelog's
+section for that release lists it under **Deprecated**, with what replaces it, and
+where possible the program says so too (a warning in the log or a `deprecated` field).
+It keeps working for the rest of that major version and is removed only in the next
+major version, whose changelog lists it under **Removed**.
+
+**How it is checked.** [tests/test_contract.py](../tests/test_contract.py) reads the
+names above from the code (the OpenAPI document, the error codes, the response fields,
+the commands, the configuration keys, the variables, the model table's format, the
+adapter manifests) and compares them with [tests/contract.json](../tests/contract.json).
+A missing or changed name fails; a new one fails until it is documented here and
+written into the contract (`python3 tests/test_contract.py --write`).

@@ -50,7 +50,8 @@ downloads through the engine's control API (the gateway's management page). The 
    "This file is vulnerable to threat(s) PAIT-GGUF-100."
 5. **Downloaded into quarantine, checked whole, then admitted.** The download goes to
    `models/.quarantine/` (mode 0700; no configuration points there, and on a host the
-   engine's unit has it as `InaccessiblePaths=`). There the size and SHA-256 must match the
+   engine's unit has it as `InaccessiblePaths=`); a server that sends more than the pinned
+   size is cut off and refused. There the size and SHA-256 must match the
    pins, and the whole file is parsed again with the same reader: layout as in point 3,
    and every padding byte must be zero (between the tensor table and the data, and after
    each tensor). Only then is it moved to where the engine finds models. A file found in

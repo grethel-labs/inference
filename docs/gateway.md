@@ -76,6 +76,10 @@ clients** may use aliases or explicit ids.
   - A limit reached at a provider (rate limit, quota) answers 429 `quota_exhausted` and
     shows on the management API until a request succeeds again.
 - `GET /health`: `{"status": "ok"}`, without a key and without anything else.
+- `GET /models` and `POST /chat/completions` are the same as under `/v1/`, for clients
+  whose base address lacks `/v1`.
+- Errors are OpenAI's error object with a stable `code`; the codes and their statuses
+  are listed in [interfaces.md](interfaces.md#gateway).
 
 The setting `key_scope` (default `cloud`) is the farthest class the key reaches: a list
 asked for farther is cut there, and a chat with a farther model answers 403.
@@ -115,8 +119,14 @@ key derived with HKDF-SHA256, the connection id as associated data). A fourth,
 first use and pinned; after the engine's state is reset, `POST /admin/v1/engine/trust`
 accepts its new one.
 
-Sign-ins of the CLIs live in the gateway's state volume (mode 0600), never in logs or
-action output. The tools get only `PATH`, locale, time zone, the proxy and CA settings
+Sign-ins of the CLIs live in the gateway's state volume, one folder per backend
+(`/data/state/codex`, `gemini`, `ollama`, mode 0700; the gateway runs with umask 077, so
+what the tools write there is readable by the gateway's user only), never in logs or
+action output. Codex is told to keep its sign-in in a file there
+(`cli_auth_credentials_store="file"`), not in a keyring. Ollama's server, which the
+gateway starts for the `ollama` backend, listens on loopback only and needs no key there:
+like the engine's model children, loopback belongs to the container, so run nothing
+else in it. The tools get only `PATH`, locale, time zone, the proxy and CA settings
 of the gateway's environment, no secret of the gateway.
 
 ## Subscriptions
@@ -142,7 +152,9 @@ key, not through a subscription.
 ## Network
 
 The gateway reaches out only through the application's allowlist proxy. The adapter
-names the hosts: `huggingface.co`, `*.hf.co` (the engine's model downloads);
+names the hosts: `huggingface.co`, `*.hf.co` (the engine's model downloads),
+`database.clamav.net` (ClamAV's signatures for the engine, used only when its setting
+`malware_scan` is on);
 `auth.openai.com`, `chatgpt.com` (Codex); `ollama.com`; `accounts.google.com`,
 `oauth2.googleapis.com`, `www.googleapis.com`, `cloudcode-pa.googleapis.com`,
 `daily-cloudcode-pa.googleapis.com` (Gemini), `github.com`,
@@ -161,4 +173,9 @@ needs its host added to the allowlist.
 | `GATEWAY_ENGINE_CONTROL_PORT` | the engine's control API (default 9446) |
 | `GATEWAY_DEFAULT_SCOPE`, `GATEWAY_KEY_SCOPE` | `local`, `subscription` or `cloud` (defaults `local`, `cloud`) |
 | `GATEWAY_BACKENDS` | `codex,gemini,ollama` by default; empty for none |
-| `GATEWAY_TIMEOUT`, `GATEWAY_QUEUE` | per answer of a CLI; requests waiting per backend |
+| `GATEWAY_TIMEOUT`, `GATEWAY_QUEUE` | seconds per answer (default 240, 5 to 3600); requests waiting per backend (default 4) |
+| `GATEWAY_PORT`, `GATEWAY_HOST` | where it listens (9445, `0.0.0.0`) |
+| `GATEWAY_DATA` | the data folder (`/data`): `state` (sign-ins, cloud keys sealed, the certificate) and `tools` (Google's CLI) |
+| `HTTPS_PROXY`, `NO_PROXY` | the allowlist proxy for every connection out; passed on to the CLIs |
+
+Every interface with its standard, and what stays stable: [interfaces.md](interfaces.md).

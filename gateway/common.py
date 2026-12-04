@@ -211,11 +211,13 @@ class Lane:
     def turn(self, deadline: float, label: str) -> Iterator[None]:
         with self.lock:
             if self.inside >= self.limit:
-                raise GatewayError(429, f"{label} is busy: too many requests are waiting", "busy", "rate_limit_error")
+                raise GatewayError(429, f"{label} is busy: too many requests are waiting; try again shortly "
+                                        "(GATEWAY_QUEUE sets how many may wait)", "busy", "rate_limit_error")  # fmt: skip
             self.inside += 1
         try:
             if not self.slots.acquire(timeout=max(0.0, deadline - time.monotonic())):
-                raise GatewayError(504, f"{label} was busy for longer than the time limit", "timeout")
+                raise GatewayError(504, f"{label} was busy for longer than the time limit; try again, or raise "
+                                        "GATEWAY_TIMEOUT", "timeout")  # fmt: skip
             try:
                 yield
             finally:

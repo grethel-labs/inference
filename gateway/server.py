@@ -40,6 +40,8 @@ BODY_MAX = 8 * 1024 * 1024
 UI = Path(__file__).resolve().parent / "ui"
 OPENAPI = Path(__file__).resolve().parent / "openapi.json"
 SESSION_SECONDS = 12 * 3600
+NO_ENGINE = ("this gateway has no engine: local models need GATEWAY_ENGINE_URL and GATEWAY_ENGINE_KEY "
+             "(the adapters inference-gateway and inference-gateway-vulkan set them)")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".json": "application/json"}  # fmt: skip
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
@@ -243,7 +245,8 @@ class Handler(BaseHTTPRequestHandler):
         if alive:
             # The page sends this header; a form of another site cannot.
             if method != "GET" and self.headers.get("x-gateway-ui") != "1":
-                raise GatewayError(403, "missing X-Gateway-UI header", "csrf")
+                raise GatewayError(403, "a change from the page needs the header X-Gateway-UI: 1, which the management "
+                                    "page sends: reload the page, or use Authorization: Bearer PASSWORD", "csrf")  # fmt: skip
             return
         raise GatewayError(401, "the admin password is required (Authorization: Bearer PASSWORD, or sign in at /ui/)",
                            "invalid_admin_password", "authentication_error")  # fmt: skip
@@ -252,9 +255,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             size = int(self.headers.get("content-length", "0"))
         except ValueError:
-            raise GatewayError(400, "content-length is not a number") from None
+            raise GatewayError(400, "content-length is not a number", "invalid_request") from None
         if size < 0:
-            raise GatewayError(400, "content-length is negative")
+            raise GatewayError(400, "content-length is negative", "invalid_request")
         if size > BODY_MAX:
             raise GatewayError(413, f"the request is larger than {BODY_MAX} bytes", "request_too_large")
         raw = self.rfile.read(size) if size else b"{}"
@@ -410,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
             found = source.switch(slug, switch.group(2) == "load")
         elif path in ("/local/models", "/local/templates") or path.startswith("/local/models/"):
             if g.engine is None:
-                raise GatewayError(404, "this gateway has no engine", "no_engine")
+                raise GatewayError(404, NO_ENGINE, "no_engine")
             if (method, path) == ("GET", "/local/models"):
                 found = g.engine.table()
             elif (method, path) == ("GET", "/local/templates"):
@@ -433,7 +436,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise GatewayError(404, f"no such endpoint: {method} /admin/v1{path}", "not_found")
         elif (method, path) == ("POST", "/engine/trust"):
             if g.engine is None:
-                raise GatewayError(404, "this gateway has no engine", "no_engine")
+                raise GatewayError(404, NO_ENGINE, "no_engine")
             found = g.engine.trust_again()
         elif (method, path) == ("GET", "/subscriptions"):
             found = {"subscriptions": [g.describe(b) for b in g.backends.values()]}
@@ -471,11 +474,13 @@ class Handler(BaseHTTPRequestHandler):
                        {"set-cookie": "gw_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"})  # fmt: skip
             return 200
         if method != "POST":
-            raise GatewayError(405, "POST or DELETE", "method_not_allowed")
+            raise GatewayError(405, "/admin/v1/session takes POST {\"password\": …} to sign in and DELETE to sign out",
+                               "method_not_allowed")  # fmt: skip
         given = str(self._body().get("password", "")).encode()
         if not hmac.compare_digest(given, self.gateway.s.admin_password.encode()):
             time.sleep(1)  # slows down guessing
-            raise GatewayError(401, "wrong password", "invalid_admin_password", "authentication_error")
+            raise GatewayError(401, "wrong password: it is the setting admin_password (GATEWAY_ADMIN_PASSWORD)",
+                               "invalid_admin_password", "authentication_error")  # fmt: skip
         token = secrets.token_urlsafe(32)
         with self.lock:
             now = time.time()

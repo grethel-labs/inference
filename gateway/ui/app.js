@@ -58,6 +58,14 @@ async function act(label, work) {
 
 function yesNo(value) { return value ? "yes" : "no"; }
 
+// A link only to an https address; anything else is shown as text, never followed.
+function link(url) {
+  const text = String(url || "");
+  return /^https:\/\/[^\s"'<>]+$/.test(text)
+    ? el("a", { href: text, target: "_blank", rel: "noopener noreferrer" }, text)
+    : el("code", {}, text);
+}
+
 // -- signing in --------------------------------------------------------------------
 
 function showSignIn() {
@@ -269,7 +277,7 @@ function renderSubs(list) {
       const found = await act(`Sign in to ${b.label}`, () => call("POST", `/subscriptions/${b.name}/sign-in`));
       if (!found || found.signed_in) return;
       const steps = el("div", { class: "card", role: "region", "aria-label": `Signing in to ${b.label}` },
-        el("p", {}, "Open ", el("a", { href: found.url, target: "_blank", rel: "noopener noreferrer" }, found.url), " and sign in."));
+        el("p", {}, "Open ", link(found.url), " and sign in."));
       if (found.code) steps.append(el("p", {}, "Enter this code there: ", el("strong", { class: "code" }, found.code)));
       if (found.needs_code) {
         const input = el("input", { id: `code-${b.name}`, autocomplete: "off", required: true });

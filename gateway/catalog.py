@@ -122,7 +122,10 @@ class Catalog:
         """The administrator's choices for one model; null resets a value."""
         unknown = set(given) - {"performance", "price", "in_aliases", "visible"}
         if unknown:
-            raise GatewayError(400, f"unknown fields: {', '.join(sorted(unknown))}", "invalid_settings")
+            raise GatewayError(400, f"unknown fields: {', '.join(sorted(unknown))}; a model has performance, price, "
+                                    "in_aliases and visible", "invalid_settings")  # fmt: skip
+        if not 0 < len(model_id) <= 300:
+            raise GatewayError(400, "the model id is empty or longer than 300 characters", "invalid_model")
         with self.lock:
             chosen = dict(self.choices.get(model_id, {}))
             for key, value in given.items():
