@@ -52,7 +52,7 @@ config "$WORK/broken.json" b12464 "$NEW" not-a-model "$SMOL/README.md" \
 
 smoke() {  # smoke KEY MODEL
   local more=(); [ "$2" = qwen3-0.6b ] || more=(--no-tool-call)
-  python3 "$HERE/scripts/smoke.py" --url https://localhost:9444 --ca "$WORK/ca.pem" --key "$1" --model "$2" --wait 60 "${more[@]}"
+  python3 "$HERE/scripts/smoke.py" --url https://localhost:9444 --ca "$WORK/ca.pem" --key="$1" --model "$2" --wait 60 "${more[@]}"
 }
 
 step "plan and apply"

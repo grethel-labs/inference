@@ -38,7 +38,7 @@ for _ in $(seq 420); do
 done
 podman exec $P-api inference connect --format json \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["ca_pem"], end="")' > "$WORK/ca.pem"
-python3 "$HERE/scripts/smoke.py" --url https://localhost:9444 --ca "$WORK/ca.pem" --key "$KEY" \
+python3 "$HERE/scripts/smoke.py" --url https://localhost:9444 --ca "$WORK/ca.pem" --key="$KEY" \
   --model qwen3-0.6b --wait 60
 podman exec $P-api id
 podman top $P-api huser user args | head -5

@@ -74,7 +74,7 @@ client() {  # client KEY MODEL: a client in the same network, with only what `co
   local more=(); [ "$2" = $MODEL ] || more=(--no-tool-call)  # the second model's template knows no tools
   "$RUNTIME" run --rm --network $P-sealed "${FLOOR[@]}" -v "$HERE/scripts/smoke.py:/smoke.py:ro" \
     -v "$WORK/ca.pem:/ca.pem:ro" --entrypoint python3 "$IMAGE" \
-    /smoke.py --url https://api:9444 --ca /ca.pem --key "$1" --model "$2" --wait 90 "${more[@]}"
+    /smoke.py --url https://api:9444 --ca /ca.pem --key="$1" --model "$2" --wait 90 "${more[@]}"
 }
 
 inside() { "$RUNTIME" exec $P-api python3 -c "$1"; }

@@ -127,7 +127,7 @@ client() {  # client ARGS…: a client in the same network with only the authori
 }
 
 step "a client through the gateway to the engine: an answer and a tool call"
-client /s/smoke.py --url https://gateway:9445 --ca /w/ca.pem --key "$KEY" --model "local:$MODEL" --wait 60 --gateway
+client /s/smoke.py --url https://gateway:9445 --ca /w/ca.pem --key="$KEY" --model "local:$MODEL" --wait 60 --gateway
 
 step "the model list, aliases, keys and the management API"
 cat > "$WORK/api.py" <<'PY'
