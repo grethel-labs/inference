@@ -3,7 +3,7 @@
 - `codex`: OpenAI's Codex CLI with a ChatGPT sign-in (`codex exec`, `codex login
   --device-auth`).
 - `google`: Google's Antigravity CLI (`agy -p`), signed in with a Google account. At the
-  account owner's own risk: see docs/bridge.md.
+  account owner's own risk: see docs/gateway.md.
 - `ollama`: Ollama's own server on loopback, signed in to ollama.com (`ollama signin`'s
   flow), for cloud models.
 
@@ -30,14 +30,13 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from bridge import tools
-from bridge.settings import Settings
+from gateway import tools
+from gateway.common import GatewayError, Lane, Model, Relay, Source, completion, log, text_of
+from gateway.settings import Settings
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78]")
 URL = re.compile(r"https://[^\s\"'<>\x1b]+")
@@ -47,77 +46,17 @@ SIGN_IN_KEEP = 900.0  # seconds a started sign-in waits for its owner
 PROMPT_MAX = 120_000  # bytes of conversation for a tool that takes it as an argument
 
 
-class BridgeError(Exception):
-    """An answer to the client: HTTP status, an OpenAI-style error type and code."""
-
-    def __init__(self, status: int, message: str, code: str = "bridge_error", kind: str = "") -> None:
-        super().__init__(message)
-        self.status = status
-        self.message = message
-        self.code = code
-        self.kind = kind or ("invalid_request_error" if 400 <= status < 500 else "server_error")
-
-    def body(self) -> dict[str, Any]:
-        return {"error": {"message": self.message, "type": self.kind, "param": None, "code": self.code}}
-
-
-def not_signed_in(backend: Backend) -> BridgeError:
-    return BridgeError(
+def not_signed_in(backend: Backend) -> GatewayError:
+    return GatewayError(
         503,
         f"sign in first: {backend.label} is not signed in. Run the action \"Sign in: {backend.label}\" "
-        f"(bridge sign-in {backend.name}).",
+        f"(gateway sign-in {backend.name}, or the management page).",
         "not_signed_in",
     )
 
 
-@dataclass(frozen=True)
-class Model:
-    id: str
-    backend: str
-    context: int | None = None
-    default: bool = False
-
-    def listed(self) -> dict[str, Any]:
-        found: dict[str, Any] = {"id": self.id, "object": "model", "created": 0, "owned_by": self.backend}
-        if self.context:
-            found["context_window"] = self.context
-        return found
-
-
-@dataclass
-class Relay:
-    """An answer of Ollama's server, passed on as it comes."""
-
-    status: int
-    content_type: str
-    stream: Any  # a file-like object with read()
-
-
-def log(text: str) -> None:
-    """The service's log: standard error, one line, never a key, code or prompt."""
-    print(text, file=sys.stderr, flush=True)
-
-
 def plain(text: str) -> str:
     return ANSI.sub("", text).replace("\r", "")
-
-
-def text_of(content: Any) -> str:
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for part in content:
-            if isinstance(part, dict) and part.get("type") == "text":
-                parts.append(str(part.get("text", "")))
-            elif isinstance(part, dict):
-                parts.append(f"[{part.get('type', 'part')} left out: this backend takes text only]")
-            else:
-                parts.append(str(part))
-        return "\n".join(parts)
-    return str(content)
 
 
 ROLES = {"system": "System", "developer": "System", "user": "User", "assistant": "Assistant", "tool": "Result"}
@@ -138,16 +77,6 @@ def prompt(messages: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def completion(model: str, text: str) -> dict[str, Any]:
-    return {
-        "id": f"chatcmpl-{uuid.uuid4().hex}",
-        "object": "chat.completion",
-        "created": int(time.time()),
-        "model": model,
-        "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
-    }
-
-
 def _stop(process: subprocess.Popen[Any]) -> None:
     if process.poll() is not None:
         return
@@ -164,7 +93,7 @@ def run(argv: list[str], env: dict[str, str], timeout: float, *, stdin: str | No
     takes longer than `timeout`.
     """
     if timeout <= 0:
-        raise BridgeError(504, f"{label or argv[0]} had no time left to answer", "timeout")
+        raise GatewayError(504, f"{label or argv[0]} had no time left to answer", "timeout")
     process = subprocess.Popen(  # noqa: S603 - fixed argument lists
         argv, env=env, cwd=cwd, text=True, start_new_session=True,
         stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
@@ -175,40 +104,13 @@ def run(argv: list[str], env: dict[str, str], timeout: float, *, stdin: str | No
     except subprocess.TimeoutExpired:
         _stop(process)
         process.communicate()
-        raise BridgeError(504, f"{label or argv[0]} did not answer within {int(timeout)} seconds", "timeout") from None
+        raise GatewayError(504, f"{label or argv[0]} did not answer within {int(timeout)} seconds", "timeout") from None
     return subprocess.CompletedProcess(argv, process.returncode, out, err)
 
 
 def tail(text: str, size: int = 300) -> str:
     lines = [line.strip() for line in plain(text).splitlines() if line.strip() and "WARNING: proceeding" not in line]
     return " ".join(lines)[-size:]
-
-
-class Lane:
-    """One backend's queue: `parallel` runs at a time, `waiting` more may wait."""
-
-    def __init__(self, parallel: int, waiting: int) -> None:
-        self.slots = threading.BoundedSemaphore(parallel)
-        self.limit = parallel + waiting
-        self.lock = threading.Lock()
-        self.inside = 0
-
-    @contextmanager
-    def turn(self, deadline: float, label: str) -> Iterator[None]:
-        with self.lock:
-            if self.inside >= self.limit:
-                raise BridgeError(429, f"{label} is busy: too many requests are waiting", "busy", "rate_limit_error")
-            self.inside += 1
-        try:
-            if not self.slots.acquire(timeout=max(0.0, deadline - time.monotonic())):
-                raise BridgeError(504, f"{label} was busy for longer than the time limit", "timeout")
-            try:
-                yield
-            finally:
-                self.slots.release()
-        finally:
-            with self.lock:
-                self.inside -= 1
 
 
 @dataclass
@@ -239,10 +141,10 @@ class Pending:
             self.master = None
 
 
-class Backend:
-    name = ""
-    label = ""
+class Backend(Source):
+    cls = "subscription"
     parallel = 1
+    tools = False  # whether requests with tools are passed on
 
     def __init__(self, settings: Settings) -> None:
         self.s = settings
@@ -259,7 +161,7 @@ class Backend:
         return self.s.home(self.name)
 
     def env(self, **more: str) -> dict[str, str]:
-        """The tool's environment: proxy and locale from the bridge's, its own home, and
+        """The tool's environment: proxy and locale from the gateway's, its own home, and
         nothing else (the client's key never reaches a tool).
         """
         return {**self.s.passed_env, "HOME": str(self.home), "NO_COLOR": "1", **more}
@@ -289,6 +191,12 @@ class Backend:
     def signed_in(self) -> bool:
         return bool(self.status().get("signed_in"))
 
+    def ready(self) -> bool:
+        return self.signed_in()
+
+    def describe(self) -> dict[str, Any]:
+        return {**self.status(), "class": self.cls, "ready": self.signed_in()}
+
     def stop(self) -> None:
         with self.lock:
             if self.pending is not None:
@@ -317,7 +225,7 @@ class Backend:
             pending.process.wait()
             pending.finished.set()
             self.forget_status()
-            log(f"bridge: sign-in of {self.name} ended with code {pending.process.returncode}")
+            log(f"gateway: sign-in of {self.name} ended with code {pending.process.returncode}")
 
         threading.Thread(target=read, daemon=True, name=f"sign-in-{self.name}").start()
 
@@ -341,7 +249,7 @@ class Backend:
         why = tail(pending.output()) or "no output"
         pending.stop()
         self.pending = None
-        raise BridgeError(502, f"{self.label}: the sign-in did not show an address ({why})", "sign_in_failed")
+        raise GatewayError(502, f"{self.label}: the sign-in did not show an address ({why})", "sign_in_failed")
 
     # -- per backend -----------------------------------------------------------------
 
@@ -358,13 +266,13 @@ class Backend:
         raise NotImplementedError
 
     def sign_in_code(self, code: str) -> dict[str, Any]:
-        raise BridgeError(400, f"{self.label} needs no code: its sign-in finishes in the browser", "no_code_needed")
+        raise GatewayError(400, f"{self.label} needs no code: its sign-in finishes in the browser", "no_code_needed")
 
     def sign_out(self) -> dict[str, Any]:
         raise NotImplementedError
 
-    def tools_refused(self) -> BridgeError:
-        return BridgeError(
+    def tools_refused(self) -> GatewayError:
+        return GatewayError(
             400,
             f"tools are not supported by the backend {self.name}: its command-line tool answers in text "
             "only. Send the request without tools.",
@@ -374,7 +282,7 @@ class Backend:
 
 # -- Codex ---------------------------------------------------------------------------------
 
-# Codex features that let its agent act or reach out; the bridge wants answers only.
+# Codex features that let its agent act or reach out; the gateway wants answers only.
 CODEX_OFF = ("shell_tool", "unified_exec", "apps", "plugins", "remote_plugin", "browser_use", "browser_use_external",
              "computer_use", "image_generation", "multi_agent", "hooks", "goals", "view_image", "daemon_auto_start",
              "skill_mcp_dependency_install", "plugin_discovery_prefetch", "tool_suggest", "in_app_browser")  # fmt: skip
@@ -445,9 +353,9 @@ class Codex(Backend):
                 window = entry.get("context_window")
                 share = entry.get("effective_context_window_percent") or 100
                 context = int(window * share / 100) if isinstance(window, int) else None
-                listed.append(Model(f"codex/{entry['slug']}", self.name, context))
+                listed.append(Model(f"codex/{entry['slug']}", self.name, self.cls, context))
         known = [m.context for m in listed if m.context]
-        found = [Model("codex", self.name, min(known) if known else None), *listed]
+        found = [Model("codex", self.name, self.cls, min(known) if known else None), *listed]
         self._models = (time.monotonic(), found)
         return found
 
@@ -474,7 +382,7 @@ class Codex(Backend):
             if re.search(r"not logged in|log ?in again|401|unauthori[sz]ed|refresh token", why, re.I):
                 self.forget_status()
                 raise not_signed_in(self)
-            raise BridgeError(502, f"codex failed (code {done.returncode}): {why or 'no answer'}", "backend_failed")
+            raise GatewayError(502, f"codex failed (code {done.returncode}): {why or 'no answer'}", "backend_failed")
         return completion(f"codex/{slug}" if slug else "codex", said)
 
     def sign_in(self) -> dict[str, Any]:
@@ -519,6 +427,7 @@ class Google(Backend):
     def __init__(self, settings: Settings) -> None:
         super().__init__(settings)
         self.status_seconds = 120.0
+        self._models: tuple[float, list[Model]] | None = None
 
     @property
     def binary(self) -> Path:
@@ -566,8 +475,14 @@ class Google(Backend):
         return list(dict.fromkeys(found))
 
     def models(self) -> list[Model]:
+        cached = self._models
+        if cached and time.monotonic() - cached[0] < 300:
+            return cached[1]
         done = self._models_run()
-        return [Model("google", self.name), *(Model(f"google/{s}", self.name) for s in self._slugs(done.stdout))]
+        found = [Model("google", self.name, self.cls),
+                 *(Model(f"google/{s}", self.name, self.cls) for s in self._slugs(done.stdout))]  # fmt: skip
+        self._models = (time.monotonic(), found)
+        return found
 
     def chat(self, slug: str | None, body: dict[str, Any], deadline: float) -> dict[str, Any]:
         if body.get("tools"):
@@ -576,7 +491,7 @@ class Google(Backend):
             raise not_signed_in(self)
         text = prompt(body.get("messages") or [])
         if len(text.encode()) > PROMPT_MAX:
-            raise BridgeError(400, f"the conversation is longer than {PROMPT_MAX} bytes, more than this backend takes",
+            raise GatewayError(400, f"the conversation is longer than {PROMPT_MAX} bytes, more than this backend takes",
                               "context_length_exceeded")  # fmt: skip
         with self.lane.turn(deadline, self.label), tempfile.TemporaryDirectory(prefix="agy-") as tmp:
             left = int(deadline - time.monotonic())
@@ -600,7 +515,7 @@ class Google(Backend):
             if re.search(r"authentication required|not (signed|logged) in|sign in|unauthenticated|401", why, re.I):
                 self.forget_status()
                 raise not_signed_in(self)
-            raise BridgeError(502, f"agy failed (code {done.returncode}): {why or 'no answer'}", "backend_failed")
+            raise GatewayError(502, f"agy failed (code {done.returncode}): {why or 'no answer'}", "backend_failed")
         return completion(f"google/{slug}" if slug else "google", said)
 
     def sign_in(self) -> dict[str, Any]:
@@ -642,15 +557,15 @@ class Google(Backend):
             found = self._wait_for(pending, google_address, nudge)
             return {"backend": self.name, **found, "needs_code": True, "expires_in": int(SIGN_IN_KEEP),
                     "next": "Open the address and sign in with your Google account. Then give the code the browser "
-                            "shows (or the address it ends at) to: bridge sign-in-code google CODE."}  # fmt: skip
+                            "shows (or the address it ends at) to: gateway sign-in-code google CODE."}  # fmt: skip
 
     def sign_in_code(self, code: str) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Za-z0-9/_.~:?=&%#+-]{4,4096}", code):
-            raise BridgeError(400, "that is not a sign-in code or address", "invalid_code")
+            raise GatewayError(400, "that is not a sign-in code or address", "invalid_code")
         with self.lock:
             pending = self.pending
             if pending is None or not pending.alive() or pending.master is None:
-                raise BridgeError(409, "no Google sign-in is waiting for a code: start it again", "no_sign_in")
+                raise GatewayError(409, "no Google sign-in is waiting for a code: start it again", "no_sign_in")
             os.write(pending.master, code.encode() + b"\r")
             start = time.monotonic()
             while time.monotonic() - start < 60 and not pending.finished.is_set():
@@ -669,6 +584,7 @@ class Google(Backend):
         shutil.rmtree(self.home, ignore_errors=True)
         self.prepare()
         self.forget_status()
+        self._models = None
         return {"backend": self.name, "signed_in": False}
 
 
@@ -684,8 +600,9 @@ def cloud_name(slug: str) -> str:
 
 class Ollama(Backend):
     name = "ollama"
-    label = "Ollama"
+    label = "Ollama (signed in)"
     parallel = 4
+    tools = True
 
     def __init__(self, settings: Settings) -> None:
         super().__init__(settings)
@@ -715,13 +632,13 @@ class Ollama(Backend):
             )  # fmt: skip
             for _ in range(150):
                 if self.server.poll() is not None:
-                    raise BridgeError(502, f"Ollama's server ended at start with code {self.server.returncode}")
+                    raise GatewayError(502, f"Ollama's server ended at start with code {self.server.returncode}")
                 try:
                     with self.local.open(f"{self.base}/api/version", timeout=2):
                         return
                 except OSError:
                     time.sleep(0.1)
-            raise BridgeError(502, "Ollama's server did not start within 15 seconds")
+            raise GatewayError(502, "Ollama's server did not start within 15 seconds")
 
     def stop(self) -> None:
         super().stop()
@@ -751,7 +668,7 @@ class Ollama(Backend):
             return {"signed_in": False, "error": "Ollama is not in this image"}
         try:
             code, me = self.call("/api/me")
-        except (OSError, BridgeError) as exc:
+        except (OSError, GatewayError) as exc:
             return {"signed_in": False, "error": str(exc)[:200]}
         if code == 200 and isinstance(me, dict) and me.get("name"):
             return {"signed_in": True, "account": str(me["name"])}
@@ -766,17 +683,17 @@ class Ollama(Backend):
                     catalog = json.loads(answer.read())
                 names = [str(m["name"]) for m in catalog.get("models", []) if isinstance(m, dict) and m.get("name")]
             except (OSError, ValueError, AttributeError) as exc:
-                log(f"bridge: the list of Ollama's cloud models could not be read: {exc}")
+                log(f"gateway: the list of Ollama's cloud models could not be read: {exc}")
                 if cached:
                     names = cached[1]
             cached = (time.monotonic(), names)
             if names:
                 self._catalog = cached
-        return [Model(f"ollama/{n}", self.name) for n in cached[1]]
+        return [Model(f"ollama/{n}", self.name, self.cls, tools=True) for n in cached[1]]
 
     def chat(self, slug: str | None, body: dict[str, Any], deadline: float) -> Relay:
         if not slug:
-            raise BridgeError(404, "name an Ollama model: ollama/NAME, as GET /v1/models lists them", "model_not_found")
+            raise GatewayError(404, "name an Ollama model: ollama/NAME, as GET /v1/models lists them", "model_not_found")
         forward = {**body, "model": cloud_name(slug)}
         with self.lane.turn(deadline, self.label):
             self.start()
@@ -794,7 +711,7 @@ class Ollama(Backend):
                     raise not_signed_in(self) from None
                 return Relay(exc.code, exc.headers.get("content-type", "application/json"), exc)
             except OSError as exc:
-                raise BridgeError(502, f"Ollama's server did not answer: {exc}", "backend_failed") from exc
+                raise GatewayError(502, f"Ollama's server did not answer: {exc}", "backend_failed") from exc
             return Relay(answer.status, answer.headers.get("content-type", "application/json"), answer)
 
     def sign_in(self) -> dict[str, Any]:
@@ -805,7 +722,7 @@ class Ollama(Backend):
                 return {"backend": self.name, "signed_in": True, "account": str(me["name"])}
             url = me.get("signin_url") if isinstance(me, dict) else None
             if not url:
-                raise BridgeError(502, f"Ollama gave no sign-in address (status {code})", "sign_in_failed")
+                raise GatewayError(502, f"Ollama gave no sign-in address (status {code})", "sign_in_failed")
             return {"backend": self.name, "url": str(url),
                     "next": "Open the address and sign in to ollama.com; it connects this container's Ollama "
                             "key to your account. No code is needed."}  # fmt: skip

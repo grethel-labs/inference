@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A stand-in for Ollama, for the bridge's tests: `ollama serve` with the endpoints the
-bridge uses (/api/version, /api/me, /api/signout, /v1/chat/completions with tools and
+"""A stand-in for Ollama, for the gateway's tests: `ollama serve` with the endpoints the
+gateway uses (/api/version, /api/me, /api/signout, /v1/chat/completions with tools and
 streaming). The sign-in is the file $HOME/.ollama/signed-in. No network.
 """
 

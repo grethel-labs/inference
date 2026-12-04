@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""The inference bridge in a container: `bridge [OPERATION]`; see bridge/cli.py."""
+"""The inference gateway in a container: `gateway [OPERATION]`; see gateway/cli.py."""
 
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from bridge.cli import main  # noqa: E402
+from gateway.cli import main  # noqa: E402
 
 if __name__ == "__main__":
     sys.exit(main())

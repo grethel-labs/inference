@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A stand-in for Google's Antigravity CLI, for the bridge's tests: `models`, headless
+"""A stand-in for Google's Antigravity CLI, for the gateway's tests: `models`, headless
 `-p` with JSON output, and an interactive sign-in that, on a terminal, offers a menu,
 shows a sign-in address and reads the code back. The sign-in is a file in $HOME. No network.
 """

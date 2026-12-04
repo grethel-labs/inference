@@ -1,5 +1,5 @@
-"""The official command-line tools the bridge runs, pinned in
-`container/bridge-tools.json`: release, size and SHA-256 per architecture.
+"""The official command-line tools the gateway runs, pinned in
+`container/gateway-tools.json`: release, size and SHA-256 per architecture.
 
 Codex, its bubblewrap and Ollama are put into the image when it is built. Google's
 Antigravity CLI is not open source and is not part of the image: it is downloaded into
@@ -23,7 +23,7 @@ from typing import IO, Any
 from inference.config import File
 from inference.files import fetch, say
 
-PINS = Path(__file__).resolve().parents[1] / "container" / "bridge-tools.json"
+PINS = Path(__file__).resolve().parents[1] / "container" / "gateway-tools.json"
 ARCHES = {"amd64": "amd64", "x86_64": "amd64", "x64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
 
 

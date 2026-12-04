@@ -1,19 +1,21 @@
-"""`bridge [OPERATION]`: the server and the actions an orchestrator runs beside it.
+"""`gateway [OPERATION]`: the server, and the actions an orchestrator runs beside it.
 
-run              (default) the API on port 9445 with TLS, and Ollama's server on loopback
-connection       the client's connection data as JSON: url, ca_pem, models
-sign-in B        start signing in backend B (codex, google, ollama): prints the address
-                 and code to give its owner, and returns; the sign-in finishes in the
-                 server while the owner completes it in a browser
+run              (default) the API and the management page on port 9445 with TLS, and
+                 Ollama's server on loopback
+connection       the client's connection data as JSON: url, ca_pem, models (all classes)
+sign-in B        start signing in subscription backend B (codex, google, ollama): prints
+                 the address and code to give its owner, and returns; the sign-in
+                 finishes in the server while the owner completes it in a browser
 sign-in-code google CODE   finish Google's sign-in with the code the browser showed
-sign-in-status   per backend: signed in or not, and the account where the tool says it
+sign-in-status   per subscription backend: signed in or not, and the account
 sign-out B       sign backend B out; its stored sign-in is deleted
+status           everything the management API's status says
 health           the server answers (exit code 1 if not)
 build-tools      (image build only) download, check and unpack the pinned tools
 
-The actions talk to the running server over its API with the client's key (the same
-environment as the server), trusting only the authority in the state volume. Every
-command prints one JSON object. Invalid configuration: exit code 2. Failure: 1.
+The actions talk to the running server's management API with the admin password (the
+same environment as the server), trusting only the authority in the state volume.
+Every command prints one JSON object. Invalid configuration: exit code 2. Failure: 1.
 """
 
 from __future__ import annotations
@@ -31,10 +33,11 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from bridge import settings as config
-from bridge import tools
-from bridge.backends import BridgeError, log
-from bridge.server import Bridge, run_in_thread, serve
+from gateway import settings as config
+from gateway import tools
+from gateway.common import GatewayError, log
+from gateway.server import Gateway, run_in_thread, serve
+from gateway.subscription import Ollama
 from inference import certs
 from inference.config import Invalid
 
@@ -55,8 +58,8 @@ class Client:
         self.opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context)
         )
-        given = os.environ.get("BRIDGE_CONTROL_HOST", "")
-        self.hosts = [given] if given else ["127.0.0.1", "api"]
+        given = os.environ.get("GATEWAY_CONTROL_HOST", "")
+        self.hosts = [given] if given else ["127.0.0.1", "gateway"]
 
     def call(self, path: str, body: Any = None, timeout: float = 600) -> Any:
         failure: Exception | None = None
@@ -64,7 +67,7 @@ class Client:
             request = urllib.request.Request(  # noqa: S310 - always https
                 f"https://{host}:{self.s.port}{path}",
                 data=json.dumps(body).encode() if body is not None else None,
-                headers={"authorization": f"Bearer {self.s.api_key}", "content-type": "application/json"},
+                headers={"authorization": f"Bearer {self.s.admin_password}", "content-type": "application/json"},
             )
             try:
                 with self.opener.open(request, timeout=timeout) as answer:
@@ -74,22 +77,23 @@ class Client:
                     reason = json.loads(exc.read()).get("error", {}).get("message", "")
                 except (ValueError, AttributeError):
                     reason = ""
-                raise RuntimeError(reason or f"the bridge answered {exc.code}") from None
+                raise RuntimeError(reason or f"the gateway answered {exc.code}") from None
             except (OSError, ssl.SSLError) as exc:
                 failure = exc
-        raise RuntimeError(f"the bridge's server does not answer ({failure}); is the service running?")
+        raise RuntimeError(f"the gateway's server does not answer ({failure}); is the service running?")
 
 
 def connection(s: config.Settings, client: Client) -> dict[str, Any]:
-    """What the ai-model contract of OpsTend asks for. Fails while nothing is signed in,
-    with the reason, so that the person sees what to do.
+    """What the ai-model contract of OpsTend asks for, with the models of every class.
+    Fails while there is no model at all, with the reason, so that the person sees what
+    to do.
     """
-    found = client.call("/bridge/models", timeout=120)
-    models = found.get("models", [])
+    models = client.call("/admin/v1/models?scope=cloud", timeout=120).get("models", [])
     if not models:
         raise RuntimeError(
-            "sign in first: no backend is signed in. Run one of the actions \"Sign in: …\", "
-            "complete it in a browser, then try again."
+            "no model yet: the engine has none loaded or reachable, no subscription is signed in and no "
+            "cloud connection is added. Sign in (actions \"Sign in: …\") or add a connection on the "
+            "management page, then try again."
         )
     url = f"https://{s.names[0]}:{s.port}/v1"
     if ":" in s.names[0]:
@@ -98,7 +102,8 @@ def connection(s: config.Settings, client: Client) -> dict[str, Any]:
         "api": "openai",
         "url": url,
         "ca_pem": (s.tls / "ca.crt").read_text(),
-        "models": [{k: v for k, v in m.items() if v is not None and k != "backend"} for m in models],
+        "models": [{"id": m["id"], "class": m["class"], "context_tokens": m.get("context_tokens"),
+                    "tools": m["tools"], "default": bool(m.get("default"))} for m in models],
     }
 
 
@@ -114,7 +119,7 @@ class Supervisor:
         store = certs.Store(self.s.tls)
         changed = certs.ensure(store, self._names())
         if changed:
-            log(f"bridge: made {', '.join(changed)} for {', '.join(self.s.names)}")
+            log(f"gateway: made {', '.join(changed)} for {', '.join(self.s.names)}")
         return store
 
     def _names(self) -> list[str]:
@@ -122,44 +127,44 @@ class Supervisor:
 
     def run(self) -> int:
         store = self.prepare()
-        bridge = Bridge(self.s)
-        for backend in bridge.backends.values():
+        gateway = Gateway(self.s)
+        for backend in gateway.backends.values():
             backend.prepare()
-        ollama = bridge.backends.get("ollama")
-        if ollama is not None and ollama.installed():
+        ollama = gateway.backends.get("ollama")
+        if isinstance(ollama, Ollama) and ollama.installed():
             try:
-                ollama.start()  # type: ignore[attr-defined]
-            except BridgeError as exc:
-                log(f"bridge: {exc.message}")
-        server = serve(bridge, str(store.cert), str(store.key))
+                ollama.start()
+            except GatewayError as exc:
+                log(f"gateway: {exc.message}")
+        server = serve(gateway, str(store.cert), str(store.key))
         signal.signal(signal.SIGTERM, lambda *_: self.stopping.set())
         signal.signal(signal.SIGINT, lambda *_: self.stopping.set())
         run_in_thread(server)
-        state = {b.name: ("installed" if b.installed() else "missing") for b in bridge.backends.values()}
-        log(f"bridge: listening on {self.s.host}:{self.s.port} (TLS); backends: {state}")
+        state = {b.name: ("installed" if b.installed() else "missing") for b in gateway.backends.values()}
+        log(f"gateway: listening on {self.s.host}:{self.s.port} (TLS); backends: {state}")
         last = time.monotonic()
         while not self.stopping.wait(30):
             if time.monotonic() - last > RENEW_CHECK_SECONDS:
                 last = time.monotonic()
                 if certs.ensure(store, self._names()):
-                    log("bridge: certificate renewed; restarting to use it")
+                    log("gateway: certificate renewed; restarting to use it")
                     break
         server.shutdown()
-        bridge.stop()
-        log("bridge: stopped")
+        gateway.stop()
+        log("gateway: stopped")
         return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="bridge", description=__doc__,
+    parser = argparse.ArgumentParser(prog="gateway", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
     parser.add_argument("operation", nargs="?", default="run",
                         choices=("run", "connection", "sign-in", "sign-in-code", "sign-in-status", "sign-out",
-                                 "health", "build-tools"))  # fmt: skip
+                                 "status", "health", "build-tools"))  # fmt: skip
     parser.add_argument("backend", nargs="?", help="sign-in, sign-in-code, sign-out: codex, google or ollama")
     parser.add_argument("code", nargs="?", help="sign-in-code: the code (or address) the browser showed")
     parser.add_argument("--arch", default=os.uname().machine, help="build-tools: amd64 or arm64")
-    parser.add_argument("--opt", default="/opt/bridge", help="build-tools: where the tools go")
+    parser.add_argument("--opt", default="/opt/gateway", help="build-tools: where the tools go")
     args = parser.parse_args(argv)
     result: dict[str, Any] = {}
     code = 0
@@ -174,16 +179,19 @@ def main(argv: list[str] | None = None) -> int:
             if args.operation in ("sign-in", "sign-in-code", "sign-out"):
                 if args.backend not in config.BACKENDS:
                     raise Invalid(f"{args.operation} needs a backend: {', '.join(config.BACKENDS)}")
-                body = {"backend": args.backend}
+                body = {}
                 if args.operation == "sign-in-code":
                     if not args.code:
-                        raise Invalid("sign-in-code needs the code: bridge sign-in-code google CODE")
+                        raise Invalid("sign-in-code needs the code: gateway sign-in-code google CODE")
                     body["code"] = args.code
-                result = client.call(f"/bridge/{args.operation}", body)
+                step = {"sign-in": "sign-in", "sign-in-code": "code", "sign-out": "sign-out"}[args.operation]
+                result = client.call(f"/admin/v1/subscriptions/{args.backend}/{step}", body)
             elif args.operation == "sign-in-status":
-                result = client.call("/bridge/status", timeout=180)
+                result = client.call("/admin/v1/subscriptions", timeout=180)
+            elif args.operation == "status":
+                result = client.call("/admin/v1/status", timeout=180)
             elif args.operation == "health":
-                result = client.call("/bridge/health", timeout=180)
+                result = client.call("/admin/v1/health", timeout=60)
             else:
                 result = connection(s, client)
     except Invalid as exc:
@@ -192,5 +200,5 @@ def main(argv: list[str] | None = None) -> int:
         result, code = {"result": "failed", "error": str(exc)}, 1
     print(json.dumps(result, sort_keys=True))
     if code:
-        print(f"bridge {args.operation}: {result['error']}", file=sys.stderr)
+        print(f"gateway {args.operation}: {result['error']}", file=sys.stderr)
     return code

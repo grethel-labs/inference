@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A stand-in for OpenAI's Codex CLI, for the bridge's tests: the commands and output
-the bridge uses, with the sign-in kept in $CODEX_HOME/auth.json. No network.
+"""A stand-in for OpenAI's Codex CLI, for the gateway's tests: the commands and output
+the gateway uses, with the sign-in kept in $CODEX_HOME/auth.json. No network.
 
 FAKE_CODEX_SLEEP=N   exec waits N seconds before it answers
 A sign-in started with `login --device-auth` completes when $CODEX_HOME/approve exists.
@@ -84,7 +84,7 @@ if command[:1] == ["exec"]:
         print("Error: Not logged in. Run `codex login`.", file=sys.stderr)
         sys.exit(1)
     if "--skip-git-repo-check" not in args or option("--sandbox") != "read-only":
-        print("Error: not run the way the bridge runs it", file=sys.stderr)
+        print("Error: not run the way the gateway runs it", file=sys.stderr)
         sys.exit(2)
     model = option("-m")
     if model == "gpt-5.5":
