@@ -4,6 +4,7 @@ a real model are tried in CI with the built image.
 """
 
 import hashlib
+import http.client
 import json
 import os
 import shutil
@@ -394,6 +395,29 @@ class ControlTest(Running):
                 pass
             time.sleep(0.2)
         self.fail(f"not served: {wanted}")
+
+    def test_every_route_needs_the_key_and_bodies_are_bounded(self):
+        self.start()
+        routes = [("GET", "/control/v1/models", None), ("GET", "/control/v1/templates", None),
+                  ("POST", "/control/v1/models", {"id": "b"}), ("DELETE", "/control/v1/models/b", None)]  # fmt: skip
+        for method, path, body in routes:
+            for key in ("", "wrong" * 10, KEY + "x"):
+                status, found = self.control(method, path, body, key=key)
+                self.assertEqual(status, 401, (method, path, key))
+                self.assertIn("Authorization: Bearer", found["error"])
+        context = ssl.create_default_context(cafile=str(self.trust))
+        for length, wanted in (("-1", 400), ("x", 400), (str(10**9), 413)):
+            connection = http.client.HTTPSConnection("127.0.0.1", self.control_port, timeout=10, context=context)
+            connection.putrequest("POST", "/control/v1/models")
+            connection.putheader("authorization", f"Bearer {KEY}")
+            connection.putheader("content-length", length)
+            connection.endheaders()
+            answer = connection.getresponse()
+            self.assertEqual(answer.status, wanted, length)
+            self.assertIn("content-length", json.loads(answer.read())["error"])
+            connection.close()
+        self.assertEqual(self.served(), ["a"])  # nothing was added
+        self.assertEqual(self.stop(), 0)
 
     def test_models_are_added_and_removed(self):
         self.start()

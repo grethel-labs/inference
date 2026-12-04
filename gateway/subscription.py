@@ -102,7 +102,8 @@ def run(argv: list[str], env: dict[str, str], timeout: float, *, stdin: str | No
     except subprocess.TimeoutExpired:
         _stop(process)
         process.communicate()
-        raise GatewayError(504, f"{label or argv[0]} did not answer within {int(timeout)} seconds", "timeout") from None
+        raise GatewayError(504, f"{label or argv[0]} did not answer within {int(timeout)} seconds; a shorter request "
+                                "may fit, or raise GATEWAY_TIMEOUT", "timeout") from None  # fmt: skip
     return subprocess.CompletedProcess(argv, process.returncode, out, err)
 
 
@@ -639,13 +640,15 @@ class Ollama(Backend):
             )  # fmt: skip
             for _ in range(150):
                 if self.server.poll() is not None:
-                    raise GatewayError(502, f"Ollama's server ended at start with code {self.server.returncode}")
+                    raise GatewayError(502, f"Ollama's server ended at start with code {self.server.returncode}; the "
+                                        "gateway's log may say why", "backend_failed")  # fmt: skip
                 try:
                     with self.local.open(f"{self.base}/api/version", timeout=2):
                         return
                 except OSError:
                     time.sleep(0.1)
-            raise GatewayError(502, "Ollama's server did not start within 15 seconds")
+            raise GatewayError(502, "Ollama's server did not start within 15 seconds; try again, or restart the gateway",
+                               "backend_failed")  # fmt: skip
 
     def stop(self) -> None:
         super().stop()
@@ -728,8 +731,9 @@ class Ollama(Backend):
             if code == 200 and isinstance(me, dict) and me.get("name"):
                 return {"backend": self.name, "signed_in": True, "account": str(me["name"])}
             url = me.get("signin_url") if isinstance(me, dict) else None
-            if not url:
-                raise GatewayError(502, f"Ollama gave no sign-in address (status {code})", "sign_in_failed")
+            if not isinstance(url, str) or not URL.fullmatch(url):
+                raise GatewayError(502, f"Ollama gave no https sign-in address (status {code}); try again, or see "
+                                        "the gateway's log", "sign_in_failed")  # fmt: skip
             return {"backend": self.name, "url": str(url),
                     "next": "Open the address and sign in to ollama.com; it connects this container's Ollama "
                             "key to your account. No code is needed."}  # fmt: skip

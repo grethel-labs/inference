@@ -127,6 +127,11 @@ back, certificate renewal, backup and restore, keys, metrics.
 See [integration/opstend](integration/opstend/README.md): by hand to a running service,
 or as an application OpsTend installs from the adapter manifests there.
 
+## Interfaces
+
+[docs/interfaces.md](docs/interfaces.md): every API, command, setting and environment
+variable with the standard it follows, and what stays stable between versions.
+
 ## Limits
 
 - llama.cpp keys have no roles: every key may use every model, load and unload them and

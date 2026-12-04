@@ -44,6 +44,7 @@ from inference.config import PICKLE, File
 from inference.render import ContainerPaths
 
 ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+BODY_MAX = 64 * 1024  # a request names a model; nothing large
 
 
 def memory_mb(cgroup: Path = Path("/sys/fs/cgroup/memory.max"), meminfo: Path = Path("/proc/meminfo")) -> int | None:
@@ -283,7 +284,7 @@ class Handler(BaseHTTPRequestHandler):
         given = self.headers.get("authorization", "").removeprefix("Bearer ").encode()
         if hmac.compare_digest(given, self.server.key.encode()):
             return True
-        self._send(401, {"error": "a valid key is needed"})
+        self._send(401, {"error": "a valid key is needed: Authorization: Bearer KEY, with the key of INFERENCE_API_KEY"})
         return False
 
     def do_GET(self) -> None:  # noqa: N802 - the base class's name
@@ -297,8 +298,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "no such endpoint"})
 
     def do_POST(self) -> None:  # noqa: N802
-        size = int(self.headers.get("content-length") or 0)
-        raw = self.rfile.read(min(size, 4096)) if size else b""
+        # The body is read first, so that a refusal reaches the client before the
+        # connection closes; its size is bounded before anything is read.
+        given_size = self.headers.get("content-length") or "0"
+        if not given_size.isdigit() or int(given_size) > BODY_MAX:
+            self.close_connection = True
+            self._send(400 if not given_size.isdigit() else 413,
+                       {"error": f"content-length: the size of a JSON body of at most {BODY_MAX} bytes"})  # fmt: skip
+            return
+        size = int(given_size)
+        raw = self.rfile.read(size) if size else b""
         if not self._allowed():
             return
         if self.path != "/control/v1/models":

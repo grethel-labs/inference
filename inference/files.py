@@ -35,6 +35,10 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+class TooLong(RuntimeError):
+    """A download longer than its pinned size."""
+
+
 class _SameScheme(urllib.request.HTTPRedirectHandler):
     """A download that began over https never continues over http."""
 
@@ -53,8 +57,13 @@ def _open(url: str, have: int = 0) -> Any:
 
 
 def _copy(source: Any, out: Any, name: str, have: int, size: int) -> None:
+    """Copy until the end, but never more than the pinned size: a server that sends more
+    is refused before the disk fills up.
+    """
     told = time.monotonic()
-    while block := source.read(BLOCK):
+    while block := source.read(min(BLOCK, size - have + 1)):
+        if have + len(block) > size:
+            raise TooLong(f"{name}: the server sends more than the pinned {size} bytes")
         out.write(block)
         have += len(block)
         if time.monotonic() - told > 30:
@@ -91,6 +100,9 @@ def fetch(file: File, target: Path) -> bool:
                 resumed = bool(have) and source.status == 206
                 with part.open("ab" if resumed else "wb") as out:
                     _copy(source, out, target.name, have if resumed else 0, file.size)
+        except TooLong as exc:
+            part.unlink(missing_ok=True)
+            raise RuntimeError(f"{file.url} does not match the configured size and checksum: {exc}") from None
         except urllib.error.HTTPError as exc:
             if exc.code != 416:  # 416: the part is already as long as the file, or longer
                 raise RuntimeError(f"{file.url} answered {exc.code}") from exc

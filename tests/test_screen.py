@@ -15,7 +15,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 import fake_hub  # noqa: E402
 import ggufmake  # noqa: E402
-from inference import certs, config, gguf, screen, templates  # noqa: E402
+from inference import certs, config, files, gguf, screen, templates  # noqa: E402
 from inference.config import File  # noqa: E402
 
 BIG = ((2 * 2**20,), (32,))  # 8 MB of data: more than the first range the check asks for
@@ -114,6 +114,15 @@ class Remote(unittest.TestCase):
         data = self.files[name]
         url = f"{self.hub.url}/owner/repo/resolve/{fake_hub.COMMIT}/{name}.gguf"
         return File(url, sha or hashlib.sha256(data).hexdigest(), size or len(data))
+
+    def test_a_download_stops_at_the_pinned_size(self) -> None:
+        data = self.files["trailing"]
+        pinned = File(self.file("trailing").url, hashlib.sha256(data[:4096]).hexdigest(), 4096)
+        target = self.models / "long.gguf"
+        with self.assertRaisesRegex(RuntimeError, "more than the pinned 4096 bytes"):
+            files.fetch(pinned, target)
+        self.assertFalse(target.exists())
+        self.assertFalse(target.with_name(target.name + ".part").exists())
 
     def test_a_good_file_is_read_in_part_first_then_downloaded_checked_and_admitted(self) -> None:
         checks = screen.Screen(self.models)

@@ -1,0 +1,834 @@
+{
+ "_about": "The stable interface of this repository, read from the code by tests/test_contract.py and described in docs/interfaces.md. Changing it: see that test's docstring. env_internal: variables for tests and image builds, not part of the interface.",
+ "gateway_api": [
+  "DELETE /admin/v1/connections/{id}",
+  "DELETE /admin/v1/local/models/{id}",
+  "DELETE /admin/v1/session",
+  "GET /admin/v1/connections",
+  "GET /admin/v1/connections/presets",
+  "GET /admin/v1/errors",
+  "GET /admin/v1/health",
+  "GET /admin/v1/local/models",
+  "GET /admin/v1/local/templates",
+  "GET /admin/v1/models",
+  "GET /admin/v1/openapi.json",
+  "GET /admin/v1/status",
+  "GET /admin/v1/subscriptions",
+  "GET /health",
+  "GET /v1/models",
+  "POST /admin/v1/connections",
+  "POST /admin/v1/engine/trust",
+  "POST /admin/v1/local/models",
+  "POST /admin/v1/models/{id}/check",
+  "POST /admin/v1/models/{id}/load",
+  "POST /admin/v1/models/{id}/settings",
+  "POST /admin/v1/models/{id}/unload",
+  "POST /admin/v1/session",
+  "POST /admin/v1/subscriptions/{backend}/code",
+  "POST /admin/v1/subscriptions/{backend}/sign-in",
+  "POST /admin/v1/subscriptions/{backend}/sign-out",
+  "POST /v1/chat/completions"
+ ],
+ "gateway_error_codes": [
+  "alias_unresolved",
+  "backend_failed",
+  "busy",
+  "connection_broken",
+  "context_length_exceeded",
+  "csrf",
+  "engine_control",
+  "engine_down",
+  "engine_error",
+  "engine_untrusted",
+  "gateway_error",
+  "internal_error",
+  "invalid_admin_password",
+  "invalid_api_key",
+  "invalid_ca",
+  "invalid_code",
+  "invalid_id",
+  "invalid_json",
+  "invalid_key",
+  "invalid_kind",
+  "invalid_model",
+  "invalid_models",
+  "invalid_request",
+  "invalid_scope",
+  "invalid_settings",
+  "invalid_url",
+  "messages_required",
+  "method_not_allowed",
+  "model_hidden",
+  "model_not_allowed",
+  "model_not_found",
+  "model_required",
+  "no_code_needed",
+  "no_engine",
+  "no_sign_in",
+  "not_found",
+  "not_local",
+  "not_signed_in",
+  "quota_exhausted",
+  "request_too_large",
+  "sign_in_failed",
+  "timeout",
+  "tools_unsupported",
+  "unknown_backend",
+  "upstream_down",
+  "upstream_error"
+ ],
+ "gateway_model_fields": {
+  "model": [
+   "available",
+   "backend",
+   "class",
+   "context_tokens",
+   "created",
+   "default",
+   "id",
+   "in_aliases",
+   "loaded",
+   "memory_mb",
+   "object",
+   "owned_by",
+   "scores",
+   "size_bytes",
+   "tools",
+   "visible"
+  ],
+  "alias": [
+   "alias",
+   "available",
+   "backend",
+   "class",
+   "created",
+   "id",
+   "object",
+   "owned_by",
+   "resolves_to",
+   "scores",
+   "tools"
+  ],
+  "managed": [
+   "available",
+   "backend",
+   "class",
+   "context_tokens",
+   "created",
+   "default",
+   "id",
+   "in_aliases",
+   "loaded",
+   "memory_mb",
+   "object",
+   "owned_by",
+   "scored_by",
+   "scores",
+   "size_bytes",
+   "tools",
+   "visible"
+  ]
+ },
+ "gateway_commands": [
+  "run",
+  "connection",
+  "sign-in",
+  "sign-in-code",
+  "sign-in-status",
+  "sign-out",
+  "status",
+  "health"
+ ],
+ "control_api": [
+  "DELETE /control/v1/models/{id}",
+  "GET /control/v1/models",
+  "GET /control/v1/templates",
+  "POST /control/v1/models"
+ ],
+ "service_commands": [
+  "apply",
+  "backup",
+  "bench",
+  "certificate",
+  "connect",
+  "destroy",
+  "health",
+  "key",
+  "models",
+  "plan",
+  "restore",
+  "status",
+  "upgrade",
+  "validate"
+ ],
+ "container_commands": [
+  "backup",
+  "bench",
+  "certificate",
+  "connect",
+  "fetch",
+  "health",
+  "key",
+  "models",
+  "prune",
+  "restore",
+  "run",
+  "status",
+  "validate"
+ ],
+ "config_keys": {
+  "a file (model, draft, projector)": [
+   "sha256",
+   "size",
+   "url"
+  ],
+  "the configuration": [
+   "defaults",
+   "engine",
+   "environment",
+   "listen",
+   "malware_scan",
+   "models",
+   "models_max",
+   "service"
+  ],
+  "engine": [
+   "arch",
+   "backend",
+   "build",
+   "name",
+   "sha256"
+  ],
+  "listen": [
+   "allow_from",
+   "host",
+   "names",
+   "port"
+  ],
+  "a model": [
+   "accept_template",
+   "default",
+   "draft",
+   "id",
+   "license",
+   "model",
+   "options",
+   "projector",
+   "template",
+   "tools"
+  ]
+ },
+ "tuning_options": [
+  "batch-size",
+  "cache-ram",
+  "cache-reuse",
+  "cache-type-k",
+  "cache-type-v",
+  "ctx-checkpoints",
+  "ctx-size",
+  "embedding",
+  "fit",
+  "flash-attn",
+  "kv-unified",
+  "mlock",
+  "mmap",
+  "n-gpu-layers",
+  "n-gpu-layers-draft",
+  "n-predict",
+  "parallel",
+  "pooling",
+  "reasoning",
+  "reasoning-budget",
+  "reasoning-effort",
+  "sleep-idle-seconds",
+  "spec-draft-n-max",
+  "spec-draft-n-min",
+  "spec-type",
+  "threads",
+  "threads-batch",
+  "ubatch-size"
+ ],
+ "model_table": {
+  "schema": 1,
+  "required": [
+   "checked",
+   "context",
+   "context_max",
+   "file",
+   "id",
+   "license",
+   "name",
+   "needs",
+   "purpose",
+   "repository",
+   "revision",
+   "sha256",
+   "size",
+   "template",
+   "tools"
+  ],
+  "optional": [
+   "accept_template",
+   "draft",
+   "note",
+   "options"
+  ]
+ },
+ "env": [
+  "GATEWAY_ADMIN_PASSWORD",
+  "GATEWAY_ADMIN_PASSWORD_FILE",
+  "GATEWAY_API_KEY",
+  "GATEWAY_API_KEY_FILE",
+  "GATEWAY_BACKENDS",
+  "GATEWAY_DATA",
+  "GATEWAY_DEFAULT_SCOPE",
+  "GATEWAY_ENGINE_CONTROL_PORT",
+  "GATEWAY_ENGINE_KEY",
+  "GATEWAY_ENGINE_KEY_FILE",
+  "GATEWAY_ENGINE_URL",
+  "GATEWAY_HOST",
+  "GATEWAY_KEY_SCOPE",
+  "GATEWAY_NAMES",
+  "GATEWAY_PORT",
+  "GATEWAY_QUEUE",
+  "GATEWAY_SECRET_KEY",
+  "GATEWAY_SECRET_KEY_FILE",
+  "GATEWAY_TIMEOUT",
+  "INFERENCE_API_KEY",
+  "INFERENCE_API_KEY_FILE",
+  "INFERENCE_CLIENT",
+  "INFERENCE_CONFIG",
+  "INFERENCE_CONTEXT",
+  "INFERENCE_CONTROL_PORT",
+  "INFERENCE_GO_BACK",
+  "INFERENCE_HOST",
+  "INFERENCE_MALWARE_SCAN",
+  "INFERENCE_MODELS",
+  "INFERENCE_MODELS_MAX",
+  "INFERENCE_NAMES",
+  "INFERENCE_PORT",
+  "INFERENCE_PRUNE",
+  "INFERENCE_START_SECONDS",
+  "INFERENCE_THREADS",
+  "INFERENCE_TLS_CERT",
+  "INFERENCE_TLS_CERT_FILE",
+  "INFERENCE_TLS_KEY",
+  "INFERENCE_TLS_KEY_FILE",
+  "INFERENCE_VULKAN_DEVICES"
+ ],
+ "adapters": {
+  "adapter.yaml": {
+   "id": "inference",
+   "provides": [
+    "ai-model"
+   ],
+   "settings": {
+    "model": {
+     "type": "select",
+     "env": "INFERENCE_MODELS",
+     "options": [
+      "qwen3.5-4b",
+      "qwen3-0.6b"
+     ]
+    },
+    "names": {
+     "type": "string",
+     "env": "INFERENCE_NAMES"
+    },
+    "context": {
+     "type": "number",
+     "env": "INFERENCE_CONTEXT"
+    },
+    "malware_scan": {
+     "type": "select",
+     "env": "INFERENCE_MALWARE_SCAN",
+     "options": [
+      "off",
+      "on"
+     ]
+    },
+    "api_key": {
+     "type": "secret",
+     "env": "INFERENCE_API_KEY"
+    }
+   },
+   "actions": {
+    "connection": [
+     "inference",
+     "connect",
+     "--format",
+     "json"
+    ]
+   },
+   "services": {
+    "api": {
+     "ports": [
+      9444
+     ],
+     "volumes": {
+      "models": "/data/models",
+      "state": "/data/state"
+     }
+    }
+   }
+  },
+  "adapter-vulkan.yaml": {
+   "id": "inference-vulkan",
+   "provides": [
+    "ai-model"
+   ],
+   "settings": {
+    "model": {
+     "type": "select",
+     "env": "INFERENCE_MODELS",
+     "options": [
+      "qwen3.6-35b-a3b",
+      "qwen3.5-4b",
+      "qwen3-0.6b"
+     ]
+    },
+    "names": {
+     "type": "string",
+     "env": "INFERENCE_NAMES"
+    },
+    "context": {
+     "type": "number",
+     "env": "INFERENCE_CONTEXT"
+    },
+    "malware_scan": {
+     "type": "select",
+     "env": "INFERENCE_MALWARE_SCAN",
+     "options": [
+      "off",
+      "on"
+     ]
+    },
+    "api_key": {
+     "type": "secret",
+     "env": "INFERENCE_API_KEY"
+    }
+   },
+   "actions": {
+    "connection": [
+     "inference",
+     "connect",
+     "--format",
+     "json"
+    ]
+   },
+   "services": {
+    "api": {
+     "ports": [
+      9444
+     ],
+     "volumes": {
+      "models": "/data/models",
+      "state": "/data/state"
+     }
+    }
+   }
+  },
+  "inference-gateway.yaml": {
+   "id": "inference-gateway",
+   "provides": [
+    "ai-model"
+   ],
+   "settings": {
+    "names": {
+     "type": "string",
+     "env": "GATEWAY_NAMES",
+     "service": "gateway"
+    },
+    "local_model": {
+     "type": "select",
+     "env": "INFERENCE_MODELS",
+     "service": "engine",
+     "options": [
+      "qwen3.5-4b",
+      "qwen3-0.6b"
+     ]
+    },
+    "context": {
+     "type": "number",
+     "env": "INFERENCE_CONTEXT",
+     "service": "engine"
+    },
+    "malware_scan": {
+     "type": "select",
+     "env": "INFERENCE_MALWARE_SCAN",
+     "service": "engine",
+     "options": [
+      "off",
+      "on"
+     ]
+    },
+    "default_scope": {
+     "type": "select",
+     "env": "GATEWAY_DEFAULT_SCOPE",
+     "service": "gateway",
+     "options": [
+      "local",
+      "subscription",
+      "cloud"
+     ]
+    },
+    "key_scope": {
+     "type": "select",
+     "env": "GATEWAY_KEY_SCOPE",
+     "service": "gateway",
+     "options": [
+      "local",
+      "subscription",
+      "cloud"
+     ]
+    },
+    "subscriptions": {
+     "type": "string",
+     "env": "GATEWAY_BACKENDS",
+     "service": "gateway"
+    },
+    "api_key": {
+     "type": "secret",
+     "env": "GATEWAY_API_KEY",
+     "service": "gateway"
+    },
+    "admin_password": {
+     "type": "secret",
+     "env": "GATEWAY_ADMIN_PASSWORD",
+     "service": "gateway"
+    },
+    "secret_key": {
+     "type": "secret",
+     "env": "GATEWAY_SECRET_KEY",
+     "service": "gateway"
+    },
+    "engine_key": {
+     "type": "secret",
+     "env": "INFERENCE_API_KEY",
+     "service": "engine"
+    }
+   },
+   "actions": {
+    "connection": [
+     "gateway",
+     "connection"
+    ],
+    "sign-in-status": [
+     "gateway",
+     "sign-in-status"
+    ],
+    "sign-in-codex": [
+     "gateway",
+     "sign-in",
+     "codex"
+    ],
+    "sign-in-gemini": [
+     "gateway",
+     "sign-in",
+     "gemini"
+    ],
+    "sign-in-ollama": [
+     "gateway",
+     "sign-in",
+     "ollama"
+    ],
+    "sign-out-codex": [
+     "gateway",
+     "sign-out",
+     "codex"
+    ],
+    "sign-out-gemini": [
+     "gateway",
+     "sign-out",
+     "gemini"
+    ],
+    "sign-out-ollama": [
+     "gateway",
+     "sign-out",
+     "ollama"
+    ]
+   },
+   "services": {
+    "gateway": {
+     "ports": [
+      9445
+     ],
+     "volumes": {
+      "gateway-state": "/data/state",
+      "gateway-tools": "/data/tools"
+     }
+    },
+    "engine": {
+     "ports": [
+      9444,
+      9446
+     ],
+     "volumes": {
+      "models": "/data/models",
+      "engine-state": "/data/state"
+     }
+    }
+   }
+  },
+  "inference-gateway-vulkan.yaml": {
+   "id": "inference-gateway-vulkan",
+   "provides": [
+    "ai-model"
+   ],
+   "settings": {
+    "names": {
+     "type": "string",
+     "env": "GATEWAY_NAMES",
+     "service": "gateway"
+    },
+    "local_model": {
+     "type": "select",
+     "env": "INFERENCE_MODELS",
+     "service": "engine",
+     "options": [
+      "qwen3.6-35b-a3b",
+      "qwen3.5-4b",
+      "qwen3-0.6b"
+     ]
+    },
+    "context": {
+     "type": "number",
+     "env": "INFERENCE_CONTEXT",
+     "service": "engine"
+    },
+    "malware_scan": {
+     "type": "select",
+     "env": "INFERENCE_MALWARE_SCAN",
+     "service": "engine",
+     "options": [
+      "off",
+      "on"
+     ]
+    },
+    "default_scope": {
+     "type": "select",
+     "env": "GATEWAY_DEFAULT_SCOPE",
+     "service": "gateway",
+     "options": [
+      "local",
+      "subscription",
+      "cloud"
+     ]
+    },
+    "key_scope": {
+     "type": "select",
+     "env": "GATEWAY_KEY_SCOPE",
+     "service": "gateway",
+     "options": [
+      "local",
+      "subscription",
+      "cloud"
+     ]
+    },
+    "subscriptions": {
+     "type": "string",
+     "env": "GATEWAY_BACKENDS",
+     "service": "gateway"
+    },
+    "api_key": {
+     "type": "secret",
+     "env": "GATEWAY_API_KEY",
+     "service": "gateway"
+    },
+    "admin_password": {
+     "type": "secret",
+     "env": "GATEWAY_ADMIN_PASSWORD",
+     "service": "gateway"
+    },
+    "secret_key": {
+     "type": "secret",
+     "env": "GATEWAY_SECRET_KEY",
+     "service": "gateway"
+    },
+    "engine_key": {
+     "type": "secret",
+     "env": "INFERENCE_API_KEY",
+     "service": "engine"
+    }
+   },
+   "actions": {
+    "connection": [
+     "gateway",
+     "connection"
+    ],
+    "sign-in-status": [
+     "gateway",
+     "sign-in-status"
+    ],
+    "sign-in-codex": [
+     "gateway",
+     "sign-in",
+     "codex"
+    ],
+    "sign-in-gemini": [
+     "gateway",
+     "sign-in",
+     "gemini"
+    ],
+    "sign-in-ollama": [
+     "gateway",
+     "sign-in",
+     "ollama"
+    ],
+    "sign-out-codex": [
+     "gateway",
+     "sign-out",
+     "codex"
+    ],
+    "sign-out-gemini": [
+     "gateway",
+     "sign-out",
+     "gemini"
+    ],
+    "sign-out-ollama": [
+     "gateway",
+     "sign-out",
+     "ollama"
+    ]
+   },
+   "services": {
+    "gateway": {
+     "ports": [
+      9445
+     ],
+     "volumes": {
+      "gateway-state": "/data/state",
+      "gateway-tools": "/data/tools"
+     }
+    },
+    "engine": {
+     "ports": [
+      9444,
+      9446
+     ],
+     "volumes": {
+      "models": "/data/models",
+      "engine-state": "/data/state"
+     }
+    }
+   }
+  },
+  "inference-gateway-remote.yaml": {
+   "id": "inference-gateway-remote",
+   "provides": [
+    "ai-model"
+   ],
+   "settings": {
+    "names": {
+     "type": "string",
+     "env": "GATEWAY_NAMES",
+     "service": "gateway"
+    },
+    "default_scope": {
+     "type": "select",
+     "env": "GATEWAY_DEFAULT_SCOPE",
+     "service": "gateway",
+     "options": [
+      "subscription",
+      "cloud"
+     ]
+    },
+    "key_scope": {
+     "type": "select",
+     "env": "GATEWAY_KEY_SCOPE",
+     "service": "gateway",
+     "options": [
+      "subscription",
+      "cloud"
+     ]
+    },
+    "subscriptions": {
+     "type": "string",
+     "env": "GATEWAY_BACKENDS",
+     "service": "gateway"
+    },
+    "api_key": {
+     "type": "secret",
+     "env": "GATEWAY_API_KEY",
+     "service": "gateway"
+    },
+    "admin_password": {
+     "type": "secret",
+     "env": "GATEWAY_ADMIN_PASSWORD",
+     "service": "gateway"
+    },
+    "secret_key": {
+     "type": "secret",
+     "env": "GATEWAY_SECRET_KEY",
+     "service": "gateway"
+    }
+   },
+   "actions": {
+    "connection": [
+     "gateway",
+     "connection"
+    ],
+    "sign-in-status": [
+     "gateway",
+     "sign-in-status"
+    ],
+    "sign-in-codex": [
+     "gateway",
+     "sign-in",
+     "codex"
+    ],
+    "sign-in-gemini": [
+     "gateway",
+     "sign-in",
+     "gemini"
+    ],
+    "sign-in-ollama": [
+     "gateway",
+     "sign-in",
+     "ollama"
+    ],
+    "sign-out-codex": [
+     "gateway",
+     "sign-out",
+     "codex"
+    ],
+    "sign-out-gemini": [
+     "gateway",
+     "sign-out",
+     "gemini"
+    ],
+    "sign-out-ollama": [
+     "gateway",
+     "sign-out",
+     "ollama"
+    ]
+   },
+   "services": {
+    "gateway": {
+     "ports": [
+      9445
+     ],
+     "volumes": {
+      "gateway-state": "/data/state",
+      "gateway-tools": "/data/tools"
+     }
+    }
+   }
+  }
+ },
+ "env_internal": [
+  "GATEWAY_AGY",
+  "GATEWAY_CODEX",
+  "GATEWAY_CONTROL_HOST",
+  "GATEWAY_GOOGLE_SETTINGS",
+  "GATEWAY_OLLAMA",
+  "GATEWAY_OLLAMA_CATALOG",
+  "GATEWAY_OLLAMA_PORT",
+  "GATEWAY_OPT",
+  "INFERENCE_DATA",
+  "INFERENCE_ENGINE",
+  "INFERENCE_HUB",
+  "INFERENCE_RUN",
+  "INFERENCE_TABLE"
+ ]
+}

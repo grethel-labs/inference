@@ -2,13 +2,18 @@
 
 ## Version numbers
 
-`MAJOR.MINOR.PATCH` in `inference/__init__.py`, following Semantic Versioning for what
-other programs rely on: the configuration file, the container's environment variables,
-paths and volumes, the commands and their JSON output, and the model table's format.
+`MAJOR.MINOR.PATCH` in `inference/__init__.py`, following Semantic Versioning 2.0.0 for
+what other programs rely on: the APIs, the commands and their JSON output, the
+configuration file, the environment variables, the model table's format, the images'
+paths and volumes and the OpsTend adapters' settings. [interfaces.md](interfaces.md)
+lists all of it, says what is stable and how a deprecation is announced
+(["Compatibility"](interfaces.md#compatibility)); `tests/contract.json` pins it.
 
 - While the version is `0.x`, any release may change these; the changelog says so.
 - The llama.cpp build in the image and the entries of the model table are content, not
   interface: a release of any size may change them. The changelog names the build.
+- The changelog's section of a release lists what was added and changed, and under
+  **Deprecated** and **Removed** what a client has to change, with what replaces it.
 - The image tags are the version: `X.Y.Z` (CPU) and `X.Y.Z-vulkan`, and the gateway
   `ghcr.io/grethel-labs/inference-gateway:X.Y.Z`. There is no `latest` and no moving tag;
   use a tag with its digest.
