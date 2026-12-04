@@ -10,7 +10,7 @@ from pathlib import Path
 from inference.config import Invalid
 
 PORT = 9445
-BACKENDS = ("codex", "google", "ollama")  # the subscription backends
+BACKENDS = ("codex", "gemini", "ollama")  # the subscription backends
 SCOPES = ("local", "subscription", "cloud")
 KEY = re.compile(r"[A-Za-z0-9._~+/=-]{32,256}")
 NAME = re.compile(r"[A-Za-z0-9.:-]{1,253}")

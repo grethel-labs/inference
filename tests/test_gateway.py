@@ -121,7 +121,11 @@ class Running:
                                                        {"role": "user", "content": "Ping"}], **more})
 
     def ids(self, scope: str = "cloud") -> list[str]:
-        return [m["id"] for m in self.call("GET", f"/v1/models?scope={scope}")[1]["data"]]
+        return [m["id"] for m in self.call("GET", f"/v1/models?scope={scope}")[1]["data"] if not m.get("alias")]
+
+    def aliases(self, scope: str = "cloud") -> dict[str, str]:
+        listed = self.call("GET", f"/v1/models?scope={scope}")[1]["data"]
+        return {m["id"]: m["resolves_to"] for m in listed if m.get("alias")}
 
     def state(self, backend: str) -> dict:
         found = self.admin("GET", "/subscriptions")[1]["subscriptions"]
@@ -237,7 +241,7 @@ class Parsing(unittest.TestCase):
         self.assertEqual((sent["tool_choice"], sent["max_tokens"], sent["stop_sequences"]), ({"type": "any"}, 50, ["END"]))
         back = cloud.from_anthropic({"content": [{"type": "text", "text": "x"},
                                                  {"type": "tool_use", "id": "t", "name": "hosts", "input": {"a": 1}}],
-                                     "stop_reason": "tool_use", "usage": {"input_tokens": 1, "output_tokens": 2}}, "a/b")
+                                     "stop_reason": "tool_use", "usage": {"input_tokens": 1, "output_tokens": 2}}, "a:b")
         choice = back["choices"][0]
         self.assertEqual((choice["finish_reason"], choice["message"]["content"]), ("tool_calls", "x"))
         self.assertEqual(json.loads(choice["message"]["tool_calls"][0]["function"]["arguments"]), {"a": 1})
@@ -251,7 +255,7 @@ class Parsing(unittest.TestCase):
         self.assertEqual(sent["messages"][1]["tool_name"], "hosts")
         self.assertEqual((sent["options"], sent["stream"]), ({"num_predict": 9}, False))
         back = cloud.from_ollama({"message": {"content": "", "tool_calls": [{"function": {"name": "h", "arguments": {}}}]},
-                                  "done_reason": "stop"}, "x/m")
+                                  "done_reason": "stop"}, "x:m")
         self.assertEqual(back["choices"][0]["finish_reason"], "tool_calls")
 
     def test_keys_are_sealed(self) -> None:
@@ -348,12 +352,15 @@ class Keys(GatewayCase):
 
     def test_nothing_signed_in_offers_nothing(self) -> None:
         self.assertEqual(self.b.ids(), [])
-        status, found = self.b.chat("codex")
+        status, found = self.b.chat("codex:default")
         self.assertEqual(status, 503)
         self.assertIn("sign in first", found["error"]["message"])
         self.assertFalse(refuses_tools(status, json.dumps(found)))
-        status, found = self.b.chat("claude")
+        status, found = self.b.chat("claude:x")
         self.assertEqual((status, found["error"]["code"]), (404, "model_not_found"))
+        status, found = self.b.chat("subscription:high")
+        self.assertEqual((status, found["error"]["code"]), (503, "alias_unresolved"))
+        self.assertEqual(self.b.aliases(), {})
         self.assertFalse(refuses_tools(status, json.dumps(found)))
 
     def test_requests_are_checked(self) -> None:
@@ -385,35 +392,41 @@ class Local(GatewayCase):
     def test_scope_and_fields(self) -> None:
         listed = self.b.call("GET", "/v1/models")[1]
         self.assertEqual(listed["scope"], "local")
-        self.assertEqual([m["id"] for m in listed["data"]], ["local/qwen3-0.6b", "local/smollm2-135m-q3"])
+        self.assertEqual([m["id"] for m in listed["data"]],
+                         ["local:qwen3-0.6b", "local:smollm2-135m-q3", "local:high", "local:medium", "local:low"])
         first = listed["data"][0]
         self.assertEqual({k: first[k] for k in ("object", "class", "backend", "loaded", "tools", "default")},
                          {"object": "model", "class": "local", "backend": "engine", "loaded": True, "tools": False,
                           "default": True})
         self.assertEqual(first["context_tokens"], 4096)  # from the model table
+        self.assertGreater(first["memory_mb"], 0)
+        self.assertGreater(first["size_bytes"], 1_000_000)
+        self.assertEqual((first["in_aliases"], first["visible"]), (True, True))
+        self.assertEqual(set(first["scores"]), {"performance", "price", "price_performance"})
         self.assertTrue(self.engine.seen[0]["headers"]["authorization"].endswith(servers.Engine.KEY))
 
     def test_answers_with_tools_and_streaming(self) -> None:
-        status, found = self.b.chat("local/qwen3-0.6b", tools=TOOL)
+        status, found = self.b.chat("local:qwen3-0.6b", tools=TOOL)
         self.assertEqual(status, 200, found)
-        self.assertEqual(found["model"], "local/qwen3-0.6b")
+        self.assertEqual(found["model"], "local:qwen3-0.6b")
         self.assertEqual(found["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "hosts")
         self.assertEqual(self.engine.seen[-1]["body"]["model"], "qwen3-0.6b")
         status, raw, _ = self.b.raw("POST", "/v1/chat/completions",
-                                    {"model": "local/qwen3-0.6b", "stream": True, "messages": [{"role": "user", "content": "x"}]})
-        self.assertIn(b'"model": "local/qwen3-0.6b"', raw)
-        self.assertEqual(self.b.chat("local")[0], 404)
-        self.assertEqual(self.b.chat("local/none")[0], 400)
+                                    {"model": "local:qwen3-0.6b", "stream": True, "messages": [{"role": "user", "content": "x"}]})
+        self.assertIn(b'"model": "local:qwen3-0.6b"', raw)
+        self.assertEqual(self.b.chat("local:")[0], 404)
+        self.assertEqual(self.b.chat("local:none")[0], 404)
 
     def test_switching(self) -> None:
-        status, found = self.b.admin("POST", "/models/local/smollm2-135m-q3/load")
-        self.assertEqual((status, found), (200, {"id": "local/smollm2-135m-q3", "state": "loaded"}))
-        loaded = {m["id"]: m["loaded"] for m in self.b.call("GET", "/v1/models")[1]["data"]}
-        self.assertEqual(loaded, {"local/qwen3-0.6b": False, "local/smollm2-135m-q3": True})
-        self.assertEqual(self.b.admin("POST", "/models/local/smollm2-135m-q3/unload")[1]["state"], "unloaded")
-        self.assertEqual(self.b.admin("POST", "/models/local/missing/load")[0], 404)
-        self.assertEqual(self.b.admin("POST", "/models/codex/load")[0], 400)
-        self.assertEqual(self.b.call("POST", "/admin/v1/models/local/qwen3-0.6b/load", {}, key=KEY)[0], 401)
+        status, found = self.b.admin("POST", "/models/local:smollm2-135m-q3/load")
+        self.assertEqual((status, found), (200, {"id": "local:smollm2-135m-q3", "state": "loaded"}))
+        loaded = {m["id"]: m["loaded"] for m in self.b.call("GET", "/v1/models")[1]["data"] if not m.get("alias")}
+        self.assertEqual(loaded, {"local:qwen3-0.6b": False, "local:smollm2-135m-q3": True})
+        self.assertEqual(self.b.aliases("local")["local:high"], "local:smollm2-135m-q3")  # loaded models only
+        self.assertEqual(self.b.admin("POST", "/models/local:smollm2-135m-q3/unload")[1]["state"], "unloaded")
+        self.assertEqual(self.b.admin("POST", "/models/local:missing/load")[0], 404)
+        self.assertEqual(self.b.admin("POST", "/models/codex:default/load")[0], 400)
+        self.assertEqual(self.b.call("POST", "/admin/v1/models/local:qwen3-0.6b/load", {}, key=KEY)[0], 401)
 
     def test_the_engine_certificate_is_kept(self) -> None:
         self.b.ids()
@@ -424,12 +437,12 @@ class Local(GatewayCase):
         self.engine = servers.Fake(servers.Engine, other.cert, other.key)
         self.b.gateway.engine.port = self.engine.port
         self.b.gateway.engine._state = None
-        status, found = self.b.chat("local/qwen3-0.6b")
+        status, found = self.b.chat("local:qwen3-0.6b")
         self.assertEqual((status, found["error"]["code"]), (502, "engine_untrusted"))
         self.assertEqual(self.b.ids(), [])
         self.assertEqual((self.b.s.state / "engine.pem").read_text(), pinned)
         self.assertEqual(self.b.admin("POST", "/engine/trust")[0], 200)
-        self.assertEqual(self.b.chat("local/qwen3-0.6b")[0], 200)
+        self.assertEqual(self.b.chat("local:qwen3-0.6b")[0], 200)
 
     def test_status_names_the_engine(self) -> None:
         found = self.b.admin("GET", "/status")[1]
@@ -442,7 +455,7 @@ class KeyScope(GatewayCase):
 
     def test_a_limited_key(self) -> None:
         self.assertEqual(self.b.call("GET", "/v1/models?scope=cloud")[1]["scope"], "local")
-        status, found = self.b.chat("codex")
+        status, found = self.b.chat("codex:default")
         self.assertEqual((status, found["error"]["code"]), (403, "model_not_allowed"))
 
 
@@ -492,23 +505,23 @@ class Cloud(GatewayCase):
         self.add("openrouter", "openai", self.base + "/v1")
         self.add("ollama-cloud", "ollama-cloud", self.base)
         self.assertEqual(self.b.ids("subscription"), [])
-        listed = self.b.call("GET", "/v1/models?scope=cloud")[1]["data"]
+        listed = [m for m in self.b.call("GET", "/v1/models?scope=cloud")[1]["data"] if not m.get("alias")]
         self.assertEqual([m["id"] for m in listed],
-                         ["anthropic/claude-test-1", "openrouter/gpt-test", "openrouter/vendor/model-b",
-                          "ollama-cloud/glm-5.4", "ollama-cloud/gpt-oss:120b"])
+                         ["anthropic:claude-test-1", "openrouter:gpt-test", "openrouter:vendor/model-b",
+                          "ollama-cloud:glm-5.4", "ollama-cloud:gpt-oss:120b"])
         self.assertEqual({m["class"] for m in listed}, {"cloud"})
         self.assertTrue(all(m["tools"] for m in listed))
-        found = self.b.chat("anthropic/claude-test-1")[1]
+        found = self.b.chat("anthropic:claude-test-1")[1]
         self.assertEqual((found["model"], found["choices"][0]["message"]["content"]),
-                         ("anthropic/claude-test-1", "anthropic claude-test-1"))
+                         ("anthropic:claude-test-1", "anthropic claude-test-1"))
         sent = self.provider.seen[-1]
         self.assertEqual((sent["headers"]["x-api-key"], sent["headers"]["anthropic-version"]),
                          (servers.PROVIDER_KEY, "2023-06-01"))
         self.assertEqual(sent["body"]["system"], "Be brief.")
-        found = self.b.chat("openrouter/vendor/model-b")[1]
+        found = self.b.chat("openrouter:vendor/model-b")[1]
         self.assertEqual((found["model"], found["choices"][0]["message"]["content"]),
-                         ("openrouter/vendor/model-b", "openai vendor/model-b"))
-        found = self.b.chat("ollama-cloud/glm-5.4")[1]
+                         ("openrouter:vendor/model-b", "openai vendor/model-b"))
+        found = self.b.chat("ollama-cloud:glm-5.4")[1]
         self.assertEqual(found["choices"][0]["message"]["content"], "ollama glm-5.4")
         self.assertEqual(self.provider.seen[-1]["headers"]["authorization"], f"Bearer {servers.PROVIDER_KEY}")
 
@@ -516,7 +529,7 @@ class Cloud(GatewayCase):
         self.add("anthropic", "anthropic", self.base)
         self.add("openai", "openai", self.base + "/v1")
         self.add("ollama-cloud", "ollama-cloud", self.base)
-        for model in ("anthropic/claude-test-1", "openai/gpt-test", "ollama-cloud/glm-5.4"):
+        for model in ("anthropic:claude-test-1", "openai:gpt-test", "ollama-cloud:glm-5.4"):
             status, found = self.b.chat(model, tools=TOOL)
             self.assertEqual(status, 200, (model, found))
             call = found["choices"][0]["message"]["tool_calls"][0]
@@ -524,7 +537,7 @@ class Cloud(GatewayCase):
                              model)
             self.assertEqual(found["choices"][0]["finish_reason"], "tool_calls" if "openai" not in model else "stop")
         status, raw, _ = self.b.raw("POST", "/v1/chat/completions",
-                                    {"model": "anthropic/claude-test-1", "stream": True, "tools": TOOL,
+                                    {"model": "anthropic:claude-test-1", "stream": True, "tools": TOOL,
                                      "messages": [{"role": "user", "content": "x"}]})
         events = [line[6:] for line in raw.decode().splitlines() if line.startswith("data: ")]
         self.assertEqual(json.loads(events[0])["choices"][0]["delta"]["tool_calls"][0]["index"], 0)
@@ -533,8 +546,9 @@ class Cloud(GatewayCase):
     def test_upstream_errors(self) -> None:
         self.add("openai", "openai", self.base + "/v1")
         self.add("wrongkey", "anthropic", self.base, key="sk-not-the-right-one")
-        self.assertEqual(self.b.chat("openai/fail")[0], 400)
-        status, found = self.b.chat("wrongkey/claude-test-1")
+        self.assertEqual(self.b.chat("openai:gpt-test", temperature=99)[0], 400)
+        self.assertEqual(self.b.chat("openai:gone")[0], 404)
+        status, found = self.b.chat("wrongkey:claude-test-1")
         self.assertEqual(status, 502)
         self.assertIn("invalid x-api-key", found["error"]["message"])
         self.assertNotIn("sk-not-the-right-one", json.dumps(self.b.admin("GET", "/errors")[1]))
@@ -542,8 +556,8 @@ class Cloud(GatewayCase):
 
     def test_an_allowlist_of_models(self) -> None:
         self.add("openai", "openai", self.base + "/v1", models=["gpt-test"])
-        self.assertEqual(self.b.ids(), ["openai/gpt-test"])
-        self.assertEqual(self.b.chat("openai/vendor/model-b")[0], 404)
+        self.assertEqual(self.b.ids(), ["openai:gpt-test"])
+        self.assertEqual(self.b.chat("openai:vendor/model-b")[0], 404)
 
 
 # -- subscriptions -----------------------------------------------------------------------------
@@ -582,16 +596,17 @@ class CodexBackend(GatewayCase):
     def test_models_and_answers(self) -> None:
         self.sign_in()
         self.assertEqual(self.b.ids("local"), [])
-        models = {m["id"]: m for m in self.b.call("GET", "/v1/models?scope=subscription")[1]["data"]}
-        self.assertEqual(list(models), ["codex", "codex/gpt-6.2-sol", "codex/gpt-6.1-terra", "codex/gpt-5.5"])
-        self.assertEqual((models["codex"]["class"], models["codex"]["tools"], models["codex"]["default"]),
+        models = {m["id"]: m for m in self.b.call("GET", "/v1/models?scope=subscription")[1]["data"]
+                  if not m.get("alias")}
+        self.assertEqual(list(models), ["codex:default", "codex:gpt-6.2-sol", "codex:gpt-6.1-terra", "codex:gpt-5.5"])
+        self.assertEqual((models["codex:default"]["class"], models["codex:default"]["tools"], models["codex:default"]["default"]),
                          ("subscription", False, True))
-        self.assertEqual(models["codex/gpt-6.2-sol"]["context_tokens"], 258400)
-        status, found = self.b.chat("codex")
+        self.assertEqual(models["codex:gpt-6.2-sol"]["context_tokens"], 258400)
+        status, found = self.b.chat("codex:default")
         self.assertEqual(status, 200, found)
         self.assertEqual(found["choices"][0]["message"]["content"], "OK from fake codex (plan default)")
-        self.assertEqual(found["model"], "codex")
-        status, found = self.b.chat("codex/gpt-6.2-sol")
+        self.assertEqual(found["model"], "codex:default")
+        status, found = self.b.chat("codex:gpt-6.2-sol")
         self.assertEqual(found["choices"][0]["message"]["content"], "OK from fake codex (gpt-6.2-sol)")
         ran = json.loads((self.b.s.home("codex") / "last-exec.json").read_text())
         for secret in ("GATEWAY_API_KEY", "GATEWAY_ADMIN_PASSWORD", "GATEWAY_SECRET_KEY"):
@@ -602,10 +617,66 @@ class CodexBackend(GatewayCase):
             self.assertIn(feature, ran["argv"])
         self.assertFalse(Path(ran["cwd"]).exists())  # the run's folder is gone
 
+    def test_aliases_scores_and_choices(self) -> None:
+        self.sign_in()
+        self.assertEqual(self.b.aliases("local"), {})
+        aliases = self.b.aliases("subscription")
+        # Scores from gateway/scores.json: sol 87/50 (value 66), terra 73/65 (69), gpt-5.5 55/50 (52).
+        self.assertEqual(aliases, {"subscription:high": "codex:gpt-6.2-sol", "subscription:medium": "codex:gpt-6.1-terra",
+                                   "subscription:low": "codex:gpt-6.1-terra", "codex:high": "codex:gpt-6.2-sol",
+                                   "codex:medium": "codex:gpt-6.1-terra", "codex:low": "codex:gpt-6.1-terra"})
+        listed = {m["id"]: m for m in self.b.call("GET", "/v1/models?scope=subscription")[1]["data"]}
+        self.assertEqual(listed["codex:gpt-6.2-sol"]["scores"], {"performance": 87, "price": 50, "price_performance": 66})
+        self.assertFalse(listed["codex:default"]["in_aliases"])  # which model the plan picks is not known
+        self.assertEqual(listed["codex:high"]["class"], "subscription")
+        status, raw, headers = self.b.raw("POST", "/v1/chat/completions",
+                                          {"model": "subscription:high", "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual((status, headers["x-model-resolved"]), (200, "codex:gpt-6.2-sol"))
+        self.assertEqual(json.loads(raw)["model"], "codex:gpt-6.2-sol")
+        argv = json.loads((self.b.s.home("codex") / "last-exec.json").read_text())["argv"]
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.2-sol")
+        # Taken out of the aliases: still callable by its id.
+        self.assertEqual(self.b.admin("POST", "/models/codex:gpt-6.1-terra/settings", {"in_aliases": False})[0], 200)
+        self.assertEqual(self.b.aliases()["codex:medium"], "codex:gpt-6.2-sol")
+        self.assertEqual(self.b.chat("codex:gpt-6.1-terra")[0], 200)
+        # Hidden: neither listed nor callable.
+        self.b.admin("POST", "/models/codex:gpt-6.1-terra/settings", {"visible": False})
+        self.assertNotIn("codex:gpt-6.1-terra", self.b.ids())
+        self.assertEqual(self.b.chat("codex:gpt-6.1-terra")[1]["error"]["code"], "model_hidden")
+        managed = {m["id"]: m for m in self.b.admin("GET", "/models?scope=subscription")[1]["models"]}
+        self.assertFalse(managed["codex:gpt-6.1-terra"]["visible"])
+        # Scores set by the administrator.
+        self.b.admin("POST", "/models/codex:gpt-5.5/settings", {"price": 90})
+        self.assertEqual(self.b.aliases()["codex:low"], "codex:gpt-5.5")
+        managed = {m["id"]: m for m in self.b.admin("GET", "/models?scope=subscription")[1]["models"]}
+        self.assertEqual((managed["codex:gpt-5.5"]["scored_by"], managed["codex:gpt-5.5"]["scores"]["price"]), ("admin", 90))
+        for bad in ({"price": 101}, {"price": "high"}, {"visible": "no"}, {"colour": 1}):
+            self.assertEqual(self.b.admin("POST", "/models/codex:gpt-5.5/settings", bad)[0], 400, bad)
+        self.b.admin("POST", "/models/codex:gpt-5.5/settings", {"price": None})
+        self.assertEqual(self.b.aliases()["codex:low"], "codex:gpt-6.2-sol")
+        self.assertEqual(self.b.call("POST", "/admin/v1/models/codex:gpt-5.5/settings", {"price": 1}, key=KEY)[0], 401)
+
+    def test_what_opstend_needs_to_choose_by_itself(self) -> None:
+        self.sign_in()
+        self.assertEqual(self.b.admin("POST", "/models/codex:gpt-6.2-sol/check")[1]["ok"], True)
+        found = self.b.admin("POST", "/models/codex:gpt-5.5/check")[1]
+        self.assertEqual((found["ok"], found["status"]), (False, 502))
+        # A model that is not offered (any more) is a 404, so a stored choice falls back.
+        status, found = self.b.chat("codex:gpt-4-gone")
+        self.assertEqual((status, found["error"]["code"]), (404, "model_not_found"))
+        # A limit of the plan is a 429 and stays in the status until the backend answers again.
+        self.b.gateway.backends["codex"].s.passed_env["FAKE_CODEX_ERROR"] = "You've hit your usage limit. Try again later."
+        status, found = self.b.chat("codex:gpt-6.2-sol")
+        self.assertEqual((status, found["error"]["code"]), (429, "quota_exhausted"))
+        self.assertIn("usage limit", self.b.state("codex")["limited"]["message"])
+        del self.b.gateway.backends["codex"].s.passed_env["FAKE_CODEX_ERROR"]
+        self.assertEqual(self.b.chat("codex:gpt-6.2-sol")[0], 200)
+        self.assertNotIn("limited", self.b.state("codex"))
+
     def test_streaming_is_one_chunk(self) -> None:
         self.sign_in()
         status, raw, _ = self.b.raw("POST", "/v1/chat/completions",
-                                    {"model": "codex", "stream": True, "messages": [{"role": "user", "content": "x"}]})
+                                    {"model": "codex:default", "stream": True, "messages": [{"role": "user", "content": "x"}]})
         self.assertEqual(status, 200)
         events = [line[6:] for line in raw.decode().splitlines() if line.startswith("data: ")]
         self.assertEqual(events[-1], "[DONE]")
@@ -614,14 +685,14 @@ class CodexBackend(GatewayCase):
     def test_tools_are_refused_the_way_opstend_recognises(self) -> None:
         self.sign_in()
         status, raw, _ = self.b.raw("POST", "/v1/chat/completions",
-                                    {"model": "codex", "tools": TOOL, "messages": [{"role": "user", "content": "x"}]})
+                                    {"model": "codex:default", "tools": TOOL, "messages": [{"role": "user", "content": "x"}]})
         self.assertEqual(status, 400)
         self.assertTrue(refuses_tools(status, raw.decode()[:2000]))
         self.assertEqual(json.loads(raw)["error"]["code"], "tools_unsupported")
 
     def test_a_refused_model_says_so(self) -> None:
         self.sign_in()
-        status, found = self.b.chat("codex/gpt-5.5")
+        status, found = self.b.chat("codex:gpt-5.5")
         self.assertEqual(status, 502)
         self.assertIn("not supported when using Codex with a ChatGPT account", found["error"]["message"])
         self.assertFalse(refuses_tools(status, json.dumps(found)))
@@ -630,11 +701,11 @@ class CodexBackend(GatewayCase):
         self.sign_in()
         self.b.gateway.backends["codex"].s.passed_env["FAKE_CODEX_SLEEP"] = "30"
         results: list[int] = []
-        first = threading.Thread(target=lambda: results.append(self.b.chat("codex")[0]))
+        first = threading.Thread(target=lambda: results.append(self.b.chat("codex:default")[0]))
         started = time.monotonic()
         first.start()
         time.sleep(1.5)
-        status, found = self.b.chat("codex")  # the queue holds no waiting request
+        status, found = self.b.chat("codex:default")  # the queue holds no waiting request
         self.assertEqual(status, 429, found)
         first.join()
         self.assertEqual(results, [504])
@@ -645,7 +716,7 @@ class CodexBackend(GatewayCase):
         status, found = self.b.admin("POST", "/subscriptions/codex/sign-out")
         self.assertEqual((status, found["signed_in"]), (200, False))
         self.assertFalse((self.b.s.home("codex") / "auth.json").exists())
-        self.assertEqual(self.b.chat("codex")[0], 503)
+        self.assertEqual(self.b.chat("codex:default")[0], 503)
 
     def test_the_actions_print_one_json_object(self) -> None:
         saved = dict(os.environ)
@@ -670,7 +741,7 @@ class CodexBackend(GatewayCase):
         self.assertEqual(found["url"], f"https://192.0.2.10:{self.b.s.port}/v1")
         self.assertIn("BEGIN CERTIFICATE", found["ca_pem"])
         self.assertEqual(found["models"][0],
-                         {"id": "codex", "class": "subscription", "context_tokens": 258400, "tools": False,
+                         {"id": "codex:default", "class": "subscription", "context_tokens": 258400, "tools": False,
                           "default": True})
         for secret in (KEY, ADMIN, SECRET):
             self.assertNotIn(secret, json.dumps(found))
@@ -682,30 +753,30 @@ class CodexBackend(GatewayCase):
 
 
 class GoogleBackend(GatewayCase):
-    env = {"GATEWAY_BACKENDS": "google"}
+    env = {"GATEWAY_BACKENDS": "gemini"}
 
     def test_sign_in_with_a_code_then_answers(self) -> None:
-        status, found = self.b.admin("POST", "/subscriptions/google/sign-in")
+        status, found = self.b.admin("POST", "/subscriptions/gemini/sign-in")
         self.assertEqual(status, 200, found)
         self.assertTrue(found["url"].startswith("https://accounts.google.com/o/oauth2/v2/auth?client_id=fake"))
         self.assertTrue(found["needs_code"])
-        self.assertEqual(self.b.admin("POST", "/subscriptions/google/code", {"code": "bad code!"})[0], 400)
-        status, found = self.b.admin("POST", "/subscriptions/google/code", {"code": "GOOD-CODE"})
+        self.assertEqual(self.b.admin("POST", "/subscriptions/gemini/code", {"code": "bad code!"})[0], 400)
+        status, found = self.b.admin("POST", "/subscriptions/gemini/code", {"code": "GOOD-CODE"})
         self.assertEqual((status, found["signed_in"]), (200, True), found)
-        self.assertEqual(self.b.ids(), ["google", "google/gemini-4-hydrogen-medium", "google/gemini-4-flash-low"])
-        status, found = self.b.chat("google/gemini-4-flash-low")
+        self.assertEqual(self.b.ids(), ["gemini:default", "gemini:gemini-4-hydrogen-medium", "gemini:gemini-4-flash-low"])
+        status, found = self.b.chat("gemini:gemini-4-flash-low")
         self.assertEqual(found["choices"][0]["message"]["content"], "OK from fake agy (gemini-4-flash-low)")
-        ran = json.loads((self.b.s.home("google") / "last-run.json").read_text())
+        ran = json.loads((self.b.s.home("gemini") / "last-run.json").read_text())
         self.assertIn("--disable-slash-commands", ran["argv"])
         self.assertNotIn("GATEWAY_API_KEY", ran["env"])
         status, raw, _ = self.b.raw("POST", "/v1/chat/completions",
-                                    {"model": "google", "tools": TOOL, "messages": [{"role": "user", "content": "x"}]})
+                                    {"model": "gemini:default", "tools": TOOL, "messages": [{"role": "user", "content": "x"}]})
         self.assertTrue(refuses_tools(status, raw.decode()))
-        self.assertEqual(self.b.admin("POST", "/subscriptions/google/sign-out")[1]["signed_in"], False)
-        self.assertEqual(self.b.chat("google")[0], 503)
+        self.assertEqual(self.b.admin("POST", "/subscriptions/gemini/sign-out")[1]["signed_in"], False)
+        self.assertEqual(self.b.chat("gemini:default")[0], 503)
 
     def test_a_code_without_a_sign_in(self) -> None:
-        self.assertEqual(self.b.admin("POST", "/subscriptions/google/code", {"code": "GOOD-CODE"})[0], 409)
+        self.assertEqual(self.b.admin("POST", "/subscriptions/gemini/code", {"code": "GOOD-CODE"})[0], 409)
 
 
 class OllamaBackend(GatewayCase):
@@ -722,7 +793,7 @@ class OllamaBackend(GatewayCase):
         status, found = self.b.admin("POST", "/subscriptions/ollama/sign-in")
         self.assertEqual(status, 200)
         self.assertTrue(found["url"].startswith("https://ollama.com/connect?"))
-        self.assertEqual(self.b.chat("ollama/glm-5.4")[0], 503)
+        self.assertEqual(self.b.chat("ollama:glm-5.4")[0], 503)
 
     def signed(self) -> None:
         path = self.b.s.home("ollama") / ".ollama" / "signed-in"
@@ -734,22 +805,22 @@ class OllamaBackend(GatewayCase):
         self.signed()
         state = self.b.state("ollama")
         self.assertEqual((state["signed_in"], state["account"]), (True, "fake-user"))
-        self.assertEqual(self.b.ids(), ["ollama/glm-5.4", "ollama/gpt-oss:120b"])
-        status, found = self.b.chat("ollama/gpt-oss:120b")
+        self.assertEqual(self.b.ids(), ["ollama:glm-5.4", "ollama:gpt-oss:120b"])
+        status, found = self.b.chat("ollama:gpt-oss:120b")
         self.assertEqual(status, 200, found)
         self.assertEqual(found["choices"][0]["message"]["content"], "OK from fake ollama (gpt-oss:120b-cloud)")
-        self.assertEqual(found["model"], "ollama/gpt-oss:120b")
-        status, found = self.b.chat("ollama/glm-5.4", tools=TOOL)
+        self.assertEqual(found["model"], "ollama:gpt-oss:120b")
+        status, found = self.b.chat("ollama:glm-5.4", tools=TOOL)
         self.assertEqual(found["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "hosts")
         status, raw, _ = self.b.raw("POST", "/v1/chat/completions",
-                                    {"model": "ollama/glm-5.4", "stream": True,
+                                    {"model": "ollama:glm-5.4", "stream": True,
                                      "messages": [{"role": "user", "content": "x"}]})
         events = [line[6:] for line in raw.decode().splitlines() if line.startswith("data: ")]
         self.assertEqual(events[-1], "[DONE]")
-        self.assertEqual(json.loads(events[0])["model"], "ollama/glm-5.4")
-        self.assertEqual(self.b.chat("ollama")[0], 404)
+        self.assertEqual(json.loads(events[0])["model"], "ollama:glm-5.4")
+        self.assertEqual(self.b.chat("ollama:")[0], 404)
         self.assertEqual(self.b.admin("POST", "/subscriptions/ollama/sign-out")[1]["signed_in"], False)
-        self.assertEqual(self.b.chat("ollama/glm-5.4")[0], 503)
+        self.assertEqual(self.b.chat("ollama:glm-5.4")[0], 503)
 
     def test_ollama_listens_on_loopback_only(self) -> None:
         port = self.b.s.ollama_port

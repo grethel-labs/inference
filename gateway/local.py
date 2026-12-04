@@ -7,7 +7,7 @@ state (`engine.pem`). A different certificate is refused, except when the kept o
 near its end (the engine renews it 60 days before), and can be trusted again through
 the management API after the engine's state was reset.
 
-Model ids: `local/<id of the model table>`. The router loads a model when it is asked
+Model ids: `local:<id of the model table>`. The router loads a model when it is asked
 for; with `INFERENCE_MODELS_MAX=1` loading one unloads the other.
 """
 
@@ -85,7 +85,7 @@ class Engine(Source):
         try:
             connection.connect()
             assert connection.sock is not None
-            shown = connection.sock.getpeercert(binary_form=True)  # type: ignore[attr-defined]
+            shown = connection.sock.getpeercert(binary_form=True)
             if not shown:
                 raise GatewayError(502, "the engine showed no certificate", "engine_untrusted")
             self._check(shown)
@@ -157,13 +157,15 @@ class Engine(Source):
             mid = str(entry.get("id", ""))
             state = (entry.get("status") or {}).get("value")
             known = self.table.get(mid, {})
-            found.append(Model(f"local/{mid}", self.name, self.cls, context=known.get("context"),
-                               tools=bool(known.get("tools")), loaded=state == "loaded"))  # fmt: skip
+            size = (known["size"] + known.get("draft", {}).get("size", 0)) if known else None
+            found.append(Model(f"local:{mid}", self.name, self.cls, context=known.get("context"),
+                               tools=bool(known.get("tools")), loaded=state == "loaded", size=size,
+                               memory_mb=(known.get("needs") or {}).get("memory_mb")))  # fmt: skip
         return found
 
     def chat(self, slug: str | None, body: dict[str, Any], deadline: float) -> Relay:
         if not slug:
-            raise GatewayError(404, "name a local model: local/ID, as GET /v1/models lists them", "model_not_found")
+            raise GatewayError(404, "name a local model: local:ID, as GET /v1/models lists them", "model_not_found")
         with self.lane.turn(deadline, self.label):
             answer = self.open("POST", "/v1/chat/completions", {**body, "model": slug},
                                timeout=max(1.0, deadline - time.monotonic()))  # fmt: skip
@@ -182,5 +184,5 @@ class Engine(Source):
         if known[slug] not in wanted:
             self.request("POST", "/models/load" if load else "/models/unload", {"model": slug}, timeout=60)
         self._state = None
-        return {"id": f"local/{slug}", "state": dict((str(e.get("id")), (e.get("status") or {}).get("value"))
+        return {"id": f"local:{slug}", "state": dict((str(e.get("id")), (e.get("status") or {}).get("value"))
                                                      for e in self.states(fresh=True)).get(slug)}  # fmt: skip

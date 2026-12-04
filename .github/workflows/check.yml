@@ -17,12 +17,13 @@ jobs:
         with:
           persist-credentials: false
       - run: pipx run ruff==0.15.0 check .
-      - run: pipx run mypy==2.4.1 --strict inference scripts/smoke.py
       - run: shellcheck scripts/*.sh
-      - name: Unit tests (no network)
-        run: |
+      - run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes -r tests/requirements.txt
+      - run: pipx run mypy==2.4.1 --strict --python-executable "$RUNNER_TEMP/venv/bin/python" inference gateway scripts/smoke.py
+      - name: Unit tests (no network)
+        run: |
           "$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests
 
   host:

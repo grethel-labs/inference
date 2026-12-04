@@ -3,10 +3,10 @@
 run              (default) the API and the management page on port 9445 with TLS, and
                  Ollama's server on loopback
 connection       the client's connection data as JSON: url, ca_pem, models (all classes)
-sign-in B        start signing in subscription backend B (codex, google, ollama): prints
+sign-in B        start signing in subscription backend B (codex, gemini, ollama): prints
                  the address and code to give its owner, and returns; the sign-in
                  finishes in the server while the owner completes it in a browser
-sign-in-code google CODE   finish Google's sign-in with the code the browser showed
+sign-in-code gemini CODE   finish Google's sign-in with the code the browser showed
 sign-in-status   per subscription backend: signed in or not, and the account
 sign-out B       sign backend B out; its stored sign-in is deleted
 status           everything the management API's status says
@@ -102,8 +102,10 @@ def connection(s: config.Settings, client: Client) -> dict[str, Any]:
         "api": "openai",
         "url": url,
         "ca_pem": (s.tls / "ca.crt").read_text(),
-        "models": [{"id": m["id"], "class": m["class"], "context_tokens": m.get("context_tokens"),
-                    "tools": m["tools"], "default": bool(m.get("default"))} for m in models],
+        "models": [{"id": m["id"], "class": m["class"], "context_tokens": m.get("context_tokens"), "tools": m["tools"],
+                    "default": bool(m.get("default")), **({"alias": True, "resolves_to": m["resolves_to"]}
+                                                           if m.get("alias") else {})}
+                   for m in models if m.get("visible", True)],
     }
 
 
@@ -161,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("operation", nargs="?", default="run",
                         choices=("run", "connection", "sign-in", "sign-in-code", "sign-in-status", "sign-out",
                                  "status", "health", "build-tools"))  # fmt: skip
-    parser.add_argument("backend", nargs="?", help="sign-in, sign-in-code, sign-out: codex, google or ollama")
+    parser.add_argument("backend", nargs="?", help="sign-in, sign-in-code, sign-out: codex, gemini or ollama")
     parser.add_argument("code", nargs="?", help="sign-in-code: the code (or address) the browser showed")
     parser.add_argument("--arch", default=os.uname().machine, help="build-tools: amd64 or arm64")
     parser.add_argument("--opt", default="/opt/gateway", help="build-tools: where the tools go")
@@ -182,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
                 body = {}
                 if args.operation == "sign-in-code":
                     if not args.code:
-                        raise Invalid("sign-in-code needs the code: gateway sign-in-code google CODE")
+                        raise Invalid("sign-in-code needs the code: gateway sign-in-code gemini CODE")
                     body["code"] = args.code
                 step = {"sign-in": "sign-in", "sign-in-code": "code", "sign-out": "sign-out"}[args.operation]
                 result = client.call(f"/admin/v1/subscriptions/{args.backend}/{step}", body)

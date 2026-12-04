@@ -91,6 +91,9 @@ if command[:1] == ["exec"]:
         print("ERROR: The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.",
               file=sys.stderr)
         sys.exit(1)
+    if os.environ.get("FAKE_CODEX_ERROR"):
+        print(f"ERROR: {os.environ['FAKE_CODEX_ERROR']}", file=sys.stderr)
+        sys.exit(1)
     time.sleep(float(os.environ.get("FAKE_CODEX_SLEEP", "0")))
     Path(option("-o")).write_text(f"OK from fake codex ({model or 'plan default'})\n")
     sys.exit(0)

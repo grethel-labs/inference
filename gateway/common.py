@@ -9,6 +9,7 @@ scope names the farthest class a client sees; it includes the nearer ones.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 import time
@@ -20,7 +21,19 @@ from dataclasses import dataclass
 from typing import Any
 
 CLASSES = ("local", "subscription", "cloud")
-RESERVED = frozenset({"local", "codex", "google", "ollama", "admin", "v1", "ui", "models", "gateway"})
+RESERVED = frozenset({"local", "subscription", "cloud", "codex", "gemini", "google", "ollama", "admin", "v1", "ui",
+                      "models", "gateway", "engine"})
+
+
+QUOTA = re.compile(r"usage limit|rate.?limit|quota|too many requests|resource.?exhausted|\b429\b", re.I)
+
+
+def limited(label: str, why: str) -> GatewayError:
+    """The plan's or the provider's limit is reached: OpenAI's 429, so a client waits or
+    takes another model.
+    """
+    return GatewayError(429, f"{label}: the limit of the plan or account is reached: {why}", "quota_exhausted",
+                        "rate_limit_error")  # fmt: skip
 
 
 def within(cls: str, scope: str) -> bool:
@@ -52,6 +65,16 @@ class Model:
     loaded: bool | None = None  # local models only
     available: bool = True
     default: bool = False
+    performance: int | None = None  # scores, 0 to 100 (gateway/catalog.py)
+    price: int | None = None
+    value: int | None = None
+    scored_by: str = ""
+    in_aliases: bool = True
+    visible: bool = True
+    alias: bool = False
+    resolves_to: str = ""
+    size: int | None = None  # bytes on disk, local models only
+    memory_mb: int | None = None  # what it needs to run, local models only
 
     def listed(self) -> dict[str, Any]:
         """An entry of `GET /v1/models`: OpenAI's fields, then the gateway's own."""
@@ -69,9 +92,24 @@ class Model:
             found["context_tokens"] = self.context
         if self.loaded is not None:
             found["loaded"] = self.loaded
+        if self.size is not None:
+            found["size_bytes"] = self.size
+        if self.memory_mb is not None:
+            found["memory_mb"] = self.memory_mb
         if self.default:
             found["default"] = True
+        if self.performance is not None:
+            found["scores"] = {"performance": self.performance, "price": self.price, "price_performance": self.value}
+        if self.alias:
+            found.update(alias=True, resolves_to=self.resolves_to)
+        else:
+            found["in_aliases"] = self.in_aliases
+            found["visible"] = self.visible
         return found
+
+    def managed(self) -> dict[str, Any]:
+        """The entry for the management API: also hidden ones, and where scores came from."""
+        return {**self.listed(), "scored_by": self.scored_by}
 
     def but(self, **changes: Any) -> Model:
         return Model(**{**self.__dict__, **changes})
@@ -203,6 +241,13 @@ class Source:
     def ready(self) -> bool:
         """Signed in, configured or reachable: its models are offered."""
         raise NotImplementedError
+
+    def offers(self, model_id: str) -> bool | None:
+        """Whether the model is in the source's list now; None when the list is unknown."""
+        try:
+            return model_id in {m.id for m in self.models()}
+        except GatewayError:
+            return None
 
     def describe(self) -> dict[str, Any]:
         return {"name": self.name, "label": self.label, "class": self.cls, "ready": self.ready()}

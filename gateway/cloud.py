@@ -10,7 +10,7 @@ Kinds of connection:
 - `ollama-cloud`: Ollama's cloud API with a key (https://ollama.com, native `/api/chat`),
   translated the same way.
 
-Model ids: `<connection id>/<the provider's model id>`, e.g. `anthropic/claude-…`.
+Model ids: `<connection id>:<the provider's model id>`, e.g. `anthropic:claude-…`.
 
 API keys are encrypted at rest (AES-256-GCM, the key derived with HKDF-SHA256 from the
 generated secret `GATEWAY_SECRET_KEY`, the connection id as associated data). No API
@@ -269,6 +269,10 @@ class Connection(Source):
             found["error"] = self.error
         return found
 
+    def offers(self, model_id: str) -> bool | None:
+        found = super().offers(model_id)
+        return None if self.error else found
+
     def models(self) -> list[Model]:
         cached = self._models
         if cached and time.monotonic() - cached[0] < 600:
@@ -285,16 +289,16 @@ class Connection(Source):
             ids = [str(e.get("id") or e.get("name")) for e in entries or [] if isinstance(e, dict)]
             if self.only:
                 ids = [i for i in self.only if i in ids] or self.only
-        listed = [Model(f"{self.name}/{i}", self.name, self.cls, tools=True) for i in ids if i]
+        listed = [Model(f"{self.name}:{i}", self.name, self.cls, tools=True) for i in ids if i]
         self._models = (time.monotonic(), listed)
         return listed
 
     def chat(self, slug: str | None, body: dict[str, Any], deadline: float) -> dict[str, Any] | Relay:
         if not slug:
-            raise GatewayError(404, f"name a model: {self.name}/MODEL, as GET /v1/models lists them", "model_not_found")
+            raise GatewayError(404, f"name a model: {self.name}:MODEL, as GET /v1/models lists them", "model_not_found")
         if self.only and slug not in self.only:
             raise GatewayError(404, f"the connection {self.name} offers only: {', '.join(self.only)}", "model_not_found")
-        model = f"{self.name}/{slug}"
+        model = f"{self.name}:{slug}"
         with self.lane.turn(deadline, self.label):
             left = max(1.0, deadline - time.monotonic())
             if self.kind == "openai":

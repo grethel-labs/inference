@@ -2,7 +2,7 @@
 
 - `codex`: OpenAI's Codex CLI with a ChatGPT sign-in (`codex exec`, `codex login
   --device-auth`).
-- `google`: Google's Antigravity CLI (`agy -p`), signed in with a Google account. At the
+- `gemini`: Google's Antigravity CLI (`agy -p`), signed in with a Google account. At the
   account owner's own risk: see docs/gateway.md.
 - `ollama`: Ollama's own server on loopback, signed in to ollama.com (`ollama signin`'s
   flow), for cloud models.
@@ -22,20 +22,18 @@ import shutil
 import signal
 import struct
 import subprocess
-import sys
 import tempfile
 import termios
 import threading
 import time
 import urllib.error
 import urllib.request
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from gateway import tools
-from gateway.common import GatewayError, Lane, Model, Relay, Source, completion, log, text_of
+from gateway.common import QUOTA, GatewayError, Lane, Model, Relay, Source, completion, limited, log, text_of
 from gateway.settings import Settings
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78]")
@@ -353,9 +351,9 @@ class Codex(Backend):
                 window = entry.get("context_window")
                 share = entry.get("effective_context_window_percent") or 100
                 context = int(window * share / 100) if isinstance(window, int) else None
-                listed.append(Model(f"codex/{entry['slug']}", self.name, self.cls, context))
+                listed.append(Model(f"codex:{entry['slug']}", self.name, self.cls, context))
         known = [m.context for m in listed if m.context]
-        found = [Model("codex", self.name, self.cls, min(known) if known else None), *listed]
+        found = [Model("codex:default", self.name, self.cls, min(known) if known else None), *listed]
         self._models = (time.monotonic(), found)
         return found
 
@@ -382,8 +380,10 @@ class Codex(Backend):
             if re.search(r"not logged in|log ?in again|401|unauthori[sz]ed|refresh token", why, re.I):
                 self.forget_status()
                 raise not_signed_in(self)
+            if QUOTA.search(why):
+                raise limited(self.label, why)
             raise GatewayError(502, f"codex failed (code {done.returncode}): {why or 'no answer'}", "backend_failed")
-        return completion(f"codex/{slug}" if slug else "codex", said)
+        return completion(f"codex:{slug}" if slug else "codex:default", said)
 
     def sign_in(self) -> dict[str, Any]:
         with self.lock:
@@ -421,8 +421,8 @@ def google_address(text: str) -> dict[str, Any] | None:
 
 
 class Google(Backend):
-    name = "google"
-    label = "Google (Antigravity CLI)"
+    name = "gemini"
+    label = "Gemini (Google Antigravity CLI)"
 
     def __init__(self, settings: Settings) -> None:
         super().__init__(settings)
@@ -479,8 +479,8 @@ class Google(Backend):
         if cached and time.monotonic() - cached[0] < 300:
             return cached[1]
         done = self._models_run()
-        found = [Model("google", self.name, self.cls),
-                 *(Model(f"google/{s}", self.name, self.cls) for s in self._slugs(done.stdout))]  # fmt: skip
+        found = [Model("gemini:default", self.name, self.cls),
+                 *(Model(f"gemini:{s}", self.name, self.cls) for s in self._slugs(done.stdout))]  # fmt: skip
         self._models = (time.monotonic(), found)
         return found
 
@@ -515,8 +515,10 @@ class Google(Backend):
             if re.search(r"authentication required|not (signed|logged) in|sign in|unauthenticated|401", why, re.I):
                 self.forget_status()
                 raise not_signed_in(self)
+            if QUOTA.search(why):
+                raise limited(self.label, why)
             raise GatewayError(502, f"agy failed (code {done.returncode}): {why or 'no answer'}", "backend_failed")
-        return completion(f"google/{slug}" if slug else "google", said)
+        return completion(f"gemini:{slug}" if slug else "gemini:default", said)
 
     def sign_in(self) -> dict[str, Any]:
         with self.lock:
@@ -557,7 +559,7 @@ class Google(Backend):
             found = self._wait_for(pending, google_address, nudge)
             return {"backend": self.name, **found, "needs_code": True, "expires_in": int(SIGN_IN_KEEP),
                     "next": "Open the address and sign in with your Google account. Then give the code the browser "
-                            "shows (or the address it ends at) to: gateway sign-in-code google CODE."}  # fmt: skip
+                            "shows (or the address it ends at) to: gateway sign-in-code gemini CODE."}  # fmt: skip
 
     def sign_in_code(self, code: str) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Za-z0-9/_.~:?=&%#+-]{4,4096}", code):
@@ -689,11 +691,11 @@ class Ollama(Backend):
             cached = (time.monotonic(), names)
             if names:
                 self._catalog = cached
-        return [Model(f"ollama/{n}", self.name, self.cls, tools=True) for n in cached[1]]
+        return [Model(f"ollama:{n}", self.name, self.cls, tools=True) for n in cached[1]]
 
     def chat(self, slug: str | None, body: dict[str, Any], deadline: float) -> Relay:
         if not slug:
-            raise GatewayError(404, "name an Ollama model: ollama/NAME, as GET /v1/models lists them", "model_not_found")
+            raise GatewayError(404, "name an Ollama model: ollama:NAME, as GET /v1/models lists them", "model_not_found")
         forward = {**body, "model": cloud_name(slug)}
         with self.lane.turn(deadline, self.label):
             self.start()
@@ -733,4 +735,4 @@ class Ollama(Backend):
         return {"backend": self.name, "signed_in": False, "status": code}
 
 
-KINDS: dict[str, type[Backend]] = {"codex": Codex, "google": Google, "ollama": Ollama}
+KINDS: dict[str, type[Backend]] = {"codex": Codex, "gemini": Google, "ollama": Ollama}

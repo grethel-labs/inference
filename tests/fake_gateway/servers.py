@@ -145,7 +145,7 @@ class Provider(Base):
         if not self.authorised():
             return
         if self.path == "/v1/chat/completions":
-            if body["model"] == "fail":
+            if body.get("temperature") == 99:
                 return self.send(400, {"error": {"message": "bad request from provider"}})
             message: dict[str, Any] = {"role": "assistant", "content": f"openai {body['model']}"}
             if body.get("tools"):
