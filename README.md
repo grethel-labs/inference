@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
+    <img src="assets/brand/logo-light.svg" alt="inference by Grethel Labs" width="300">
+  </picture>
+</p>
+
 # inference
 
 A local model API for the fleet: language models on your own hardware, behind one
