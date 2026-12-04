@@ -29,6 +29,9 @@ PACKAGES = {
     "cpu": [],
 }
 COMMON_PACKAGES = ["ca-certificates", "libgomp1", "nftables", "openssl"]
+# Only with "malware_scan": "on". The distribution's own; clamav-freshclam's service
+# keeps the signatures in /var/lib/clamav current (inference/malware.py).
+SCAN_PACKAGES = ["clamav", "clamav-freshclam"]
 TOOL = Path(__file__).resolve().parents[1]
 
 
@@ -42,7 +45,7 @@ def install_engine(config: Config, paths: Paths) -> Path:
 
 
 def packages(config: Config) -> None:
-    wanted = COMMON_PACKAGES + PACKAGES[config.engine.backend]
+    wanted = COMMON_PACKAGES + PACKAGES[config.engine.backend] + (SCAN_PACKAGES if config.malware_scan else [])
     missing = [p for p in wanted if run("dpkg", "-s", p, check=False).returncode != 0]
     if missing:
         say(f"installing {', '.join(missing)}")

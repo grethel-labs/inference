@@ -168,6 +168,7 @@ function renderLocal(found) {
   const memory = found.memory_mb ? `${Math.round(found.memory_mb / 1024)} GB memory` : "memory unknown";
   $("local").replaceChildren(
     el("p", {}, `The engine has ${memory}${found.gpu ? " and a GPU" : ""}.`),
+    malwareScan(found.malware_scan),
     el("div", { class: "wrap" }, el("table", {},
       el("caption", {}, "Model table"),
       el("thead", {}, el("tr", {}, ["Model", "Size", "Needs", "Fits", "State", "Checks", "Action"].map((h) => el("th", { scope: "col" }, h)))),
@@ -202,8 +203,29 @@ function renderLocal(found) {
   )) : "");
 }
 
+// Whether ClamAV scans downloaded files (INFERENCE_MALWARE_SCAN), and how old its
+// signatures are. Off by default.
+function malwareScan(scan) {
+  if (!scan || !scan.enabled) return el("p", { class: "muted" }, "ClamAV scan of downloaded files: off.");
+  const names = Object.entries(scan.signatures || {}).map(([k, v]) => `${k} ${v.version}`).join(", ");
+  const age = scan.age_days === null || scan.age_days === undefined ? "no signatures" : `signatures ${scan.age_days} days old (${names})`;
+  const limit = `files over ${(scan.max_file_bytes / 2 ** 30).toFixed(1)} GiB are not scanned`;
+  return el("p", {},
+    "ClamAV scan of downloaded files: on, ", el("span", { class: scan.ready ? "good" : "bad" }, age), `; ${limit}.`,
+    scan.problem ? el("span", { class: "bad" }, ` ${scan.problem}: downloads it would scan are refused.`) : null);
+}
+
+// ClamAV's result for a file, if it scanned or should have.
+function clamav(result) {
+  if (!result) return null;
+  if (result.result === "clean") return el("div", { class: "hint" }, "scanned by ClamAV: ", el("span", { class: "good" }, "clean"));
+  if (result.result === "found") return el("div", { class: "hint" }, "scanned by ClamAV: ", el("span", { class: "bad" }, `found ${result.signature}`));
+  return el("div", { class: "hint" }, result.reason || `ClamAV: ${result.result}`);
+}
+
 // What the checks found for a file: passed or refused, the shipped template's hash and
-// findings (the engine uses a reviewed one all the same) and Hugging Face's own scan.
+// findings (the engine uses a reviewed one all the same), Hugging Face's own scan and,
+// when it is on, ClamAV's.
 function checks(m) {
   const c = m.checks;
   if (!c) return el("span", { class: "muted" }, m.downloaded ? "checked when it is used" : "before the download");
@@ -214,7 +236,8 @@ function checks(m) {
     el("div", { class: "hint" }, `template ${m.template || "?"} (reviewed)`),
     ...shipped.map(([name, t]) => el("div", { class: "hint" },
       `shipped ${name}: ${t.sha256.slice(0, 12)}…`, t.flags.length ? el("span", { class: "bad" }, ` ${t.flags.map((f) => f.flag).join(", ")}`) : " no findings")),
-    scan ? el("div", { class: "hint" }, `Hugging Face scan: ${scan}`) : null);
+    scan ? el("div", { class: "hint" }, `Hugging Face scan: ${scan}`) : null,
+    clamav(c.clamav));
 }
 
 let templatesLoaded = false;

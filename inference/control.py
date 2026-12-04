@@ -6,7 +6,9 @@ It listens with the engine's certificate on its own port (`INFERENCE_CONTROL_POR
 off unless set) and takes only the key given in `INFERENCE_API_KEY`. Every file is
 checked against the table's SHA-256 before it is used (`files.fetch`).
 
-    GET    /control/v1/models        the table: downloaded, offered, fits, progress, checks
+    GET    /control/v1/models        the table: downloaded, offered, fits, progress, checks (with
+                                     ClamAV's result per file), and `malware_scan`: whether
+                                     ClamAV scans, its signatures and their age
     POST   /control/v1/models        {"id": …}: download, check, then offer it; or a GGUF file
                                      of Hugging Face: {"repository", "revision", "file",
                                      "template"[, "id", "accept_template"]}, pinned first
@@ -37,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from inference import files, screen, table, templates
+from inference import files, malware, screen, table, templates
 from inference.config import PICKLE, File
 from inference.render import ContainerPaths
 
@@ -81,7 +83,7 @@ def entry_files(entry: dict[str, Any]) -> list[File]:
 
 class Control:
     def __init__(self, paths: ContainerPaths, models: dict[str, dict[str, Any]], environment: list[str], gpu: bool,
-                 fixed: bool, changed: Callable[[], None]) -> None:  # fmt: skip
+                 fixed: bool, changed: Callable[[], None], scanner: malware.Scanner | None = None) -> None:  # fmt: skip
         self.paths = paths
         self.environment = environment  # the ids of INFERENCE_MODELS: not removed here
         self.gpu = gpu
@@ -89,7 +91,7 @@ class Control:
         self.changed = changed
         self.base = set(models)  # the model table's own; the rest came from Hugging Face
         self.table = {**models, **custom(paths)}
-        self.screen = screen.Screen(paths.models)
+        self.screen = screen.Screen(paths.models, scanner)
         self.lock = threading.Lock()
         self.downloads: dict[str, dict[str, Any]] = {}
 
@@ -146,7 +148,9 @@ class Control:
                     found["download"] = {**running, "bytes": done, "total": size}
             listed.append(found)
         refused = {i: d for i, d in self.downloads.items() if d.get("state") == "failed" and i not in self.table}
-        return {"memory_mb": memory, "gpu": self.gpu, "fixed": self.fixed, "models": listed, "refused": refused}
+        scan = self.screen.scanner.describe() if self.screen.scanner else {"enabled": False}
+        return {"memory_mb": memory, "gpu": self.gpu, "fixed": self.fixed, "models": listed, "refused": refused,
+                "malware_scan": scan}  # fmt: skip
 
     def add_from_hub(self, given: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """A GGUF file of Hugging Face: pinned (commit, size, SHA-256) before it is

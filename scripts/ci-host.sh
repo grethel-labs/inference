@@ -136,6 +136,46 @@ field removed < "$WORK/prune.json"
 [ "$(find /opt/inference/engine -mindepth 1 -maxdepth 1 | wc -l)" = 1 ] || fail "engines left"
 [ "$(find /var/lib/inference/models -name '*.gguf' | wc -l)" = 1 ] || fail "models left"
 
+step "ClamAV on (\"malware_scan\": \"on\"): the distribution's packages, its signatures, a download scanned as user clamav"
+python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["malware_scan"]="on"; json.dump(c, open(sys.argv[2], "w"))' \
+  "$WORK/b.json" "$WORK/scan.json"
+sudo systemctl stop inference.service
+sudo rm -f /var/lib/inference/models/*.gguf /var/lib/inference/models/.screening.json  # downloaded again, into quarantine
+set +e; CONFIG=$WORK/scan.json svc apply > "$WORK/scan-apply.json"; CODE=$?; set -e
+cat "$WORK/scan-apply.json"; echo
+dpkg-query -W clamav clamav-freshclam || fail "ClamAV was not installed"
+if [ "$CODE" != 0 ]; then
+  # ClamAV's CDN limits clients by address; shared cloud runners are named as likely to be.
+  sudo journalctl -u clamav-freshclam -n 30 --no-pager 2>&1 | tee "$WORK/freshclam.log" > /dev/null || true
+  sed 's/^/    /' "$WORK/freshclam.log"
+  grep -Eq "429|403|cool-down|rate limit" "$WORK/freshclam.log" || fail "apply failed, and not because the CDN limited this runner"
+  grep -q "ClamAV has no signatures yet" "$WORK/scan-apply.json" || fail "without signatures the download was not refused"
+  echo "NOT VERIFIED on this run: ClamAV's CDN refused this runner (rate limit); the download was refused, as it must be"
+  CONFIG=$WORK/b.json svc apply | field changed  # back to what ran, without the scan
+else
+  sudo python3 -c 'import json; r = json.load(open("/var/lib/inference/models/.screening.json"))
+found = [v["clamav"] for v in r.values() if v.get("result") == "passed"]
+assert found and all(c["result"] == "clean" for c in found), r
+print("ok   downloaded into quarantine and scanned by ClamAV:", found)'
+  CONFIG=$WORK/scan.json svc status | field malware_scan
+  smoke "$KEY" smollm2-135m-q3 >/dev/null || fail "the scanned model does not answer"
+  # The EICAR test string, made here in a folder only root can open: clamscan, as user
+  # clamav, reads it through the descriptor it is handed. Never a file of the repository.
+  # shellcheck disable=SC2016 # Python, not the shell
+  sudo python3 -c '
+import sys, tempfile
+sys.path.insert(0, "/opt/inference/tool")
+from pathlib import Path
+from inference import malware
+closed = Path(tempfile.mkdtemp())
+sample = closed / "sample.txt"
+sample.write_text("X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR" + "-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*")
+found = malware.for_host().scan(sample, closed / "work")
+assert found["result"] == "found" and "Eicar" in found["signature"], found
+print("ok   found as user clamav through the descriptor, in a folder of mode", oct(closed.stat().st_mode & 0o777), ":", found["signature"])
+sample.unlink()' || fail "the scan of the EICAR test string on the host"
+fi
+
 step "status and destroy"
 CONFIG=$WORK/b.json svc status
 CONFIG=$WORK/b.json svc destroy --purge | field result

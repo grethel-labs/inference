@@ -3,6 +3,23 @@
 Versions follow [docs/releasing.md](docs/releasing.md). While the version is `0.x`, any
 release may change the configuration, the commands or the container's interface.
 
+## Unreleased
+
+- **Optional ClamAV scan of model files**, off by default (`INFERENCE_MALWARE_SCAN=on`
+  in a container, `"malware_scan": "on"` on a host, the setting `malware_scan` in the
+  OpsTend adapters with an engine; [docs/model-files.md](docs/model-files.md#clamav)).
+  After the other checks, in quarantine, clamscan scans every file it can read whole; a
+  finding refuses and deletes the file and is recorded and shown. Files over 2147483645
+  bytes (libclamav's limit) are recorded as "not scanned by ClamAV", never as clean.
+  Without signatures or without clamscan, downloads it would scan are refused with the
+  reason. The image carries ClamAV 1.4.6 from Debian 13 (pinned version and SHA-256 in
+  `container/clamav.json`); freshclam fetches the signatures from `database.clamav.net`
+  into `/data/state/clamav/` at start and daily (the adapters allow that host). The
+  control API, `status` and the gateway's management page show whether the scan is on,
+  the signatures' age and each file's result. Needs about 1.2 GB more memory while it
+  scans; no limit is changed by the setting. On a host the distribution's packages and
+  its clamav-freshclam service are used, and clamscan runs as the user `clamav`.
+
 ## 0.2.0 (2026-12-04)
 
 - **Gateway** (`ghcr.io/grethel-labs/inference-gateway`, [docs/gateway.md](docs/gateway.md)):

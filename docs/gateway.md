@@ -94,7 +94,7 @@ session. The client's key opens nothing here, and the admin password nothing und
 | `POST /admin/v1/models/{id}/settings` | `performance`, `price`, `in_aliases`, `visible` |
 | `POST /admin/v1/models/{id}/check` | a four-token answer: `ok`, `seconds`, the error |
 | `POST /admin/v1/models/{id}/load`, `/unload` | load or unload a local model |
-| `GET /admin/v1/local/models` | the engine's model table: downloaded, offered, `fits` (memory of the engine's container, GPU), load state, download progress, the checks of each file, refused files |
+| `GET /admin/v1/local/models` | the engine's model table: downloaded, offered, `fits` (memory of the engine's container, GPU), load state, download progress, the checks of each file (with ClamAV's result when the scan is on), refused files, `malware_scan` (on or off, the signatures' age) |
 | `POST /admin/v1/local/models` | `{"id": …}` of the table, or a GGUF file of Hugging Face `{"repository", "revision", "file", "template"}`: pinned, checked, downloaded, offered ([model-files.md](model-files.md)) |
 | `DELETE /admin/v1/local/models/{id}` | offer it no longer and delete its files |
 | `GET /admin/v1/local/templates` | the reviewed chat templates |

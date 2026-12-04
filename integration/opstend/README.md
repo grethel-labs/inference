@@ -29,12 +29,14 @@ What the manifest asks OpsTend for:
 
 - **Settings:** `model` (an id from [the model table](../../models/table.json)), `names`
   (the address or name clients use; it goes into the certificate), optionally `context`,
-  and a generated secret `api_key`.
+  `malware_scan` (off or on, default off: ClamAV scans each downloaded model file, see
+  [model-files.md](../../docs/model-files.md#clamav)), and a generated secret `api_key`.
 - **Volumes:** `models` at `/data/models` (no backup: the files come back by download)
   and `state` at `/data/state` (backup: keys, certificate authority, certificate).
 - **Network:** port 9444 on the LAN; outbound only through OpsTend's allowlist proxy to
-  `huggingface.co` and `*.hf.co`, port 443, for model downloads. The model server itself
-  is started without the proxy settings and cannot use it.
+  `huggingface.co` and `*.hf.co`, port 443, for model downloads, and to
+  `database.clamav.net` for ClamAV's signatures, used only with `malware_scan` on. The
+  model server itself is started without the proxy settings and cannot use it.
 - **Container:** read-only root filesystem, user 10001, no capabilities needed.
 - **GPU manifest only:** one device of kind `gpu`.
 
@@ -66,7 +68,11 @@ Things OpsTend has to handle that the manifest cannot say:
   installation's own authority, which a plain HTTP check cannot use. `inference health`
   inside the container is the real check (the default model answers).
 - **Memory follows the model**, the manifest's `resources` do not: they fit the default
-  model. The table has `needs.memory_mb` per model.
+  model. The table has `needs.memory_mb` per model. With `malware_scan` on, add about
+  1.5 GB: ClamAV holds its signatures while it scans, and the setting changes no limit.
+- **`malware_scan` needs an image that has it.** The manifests in this folder name the
+  last released image, which may be older; a release's own manifests name the image
+  built with them.
 - **A changed model is a restart** with the new setting. The manifests set
   `INFERENCE_GO_BACK=0`: a start that does not become healthy exits with code 1, so
   that OpsTend's own way back applies.
@@ -87,14 +93,16 @@ In the repository they name `:unreleased` images; a release carries them with bo
 images pinned by tag and digest (`opstend-inference-gateway*.yaml`).
 
 - **Settings:** `names`, `local_model` (the engine's model at start; not called `model`,
-  see below), `context`, `default_scope`, `key_scope`, `subscriptions`, and four
+  see below), `context`, `malware_scan` (the engine's ClamAV scan, as above),
+  `default_scope`, `key_scope`, `subscriptions`, and four
   generated secrets: `api_key` (clients), `admin_password` (management page and API),
   `secret_key` (encrypts cloud keys), `engine_key` (between gateway and engine).
 - **Actions:** `connection` prints `{"api", "url", "ca_pem", "models"}` as above, with
   ids such as `local:qwen3.5-4b` and `codex:gpt-…`; `sign-in-status`; `sign-in-codex`,
   `-gemini`, `-ollama`; `sign-out-…`. Gemini's sign-in needs a code typed back: on the
   management page at `https://ADDRESS:9445/ui/`.
-- **Egress:** the allowlist in the manifest (Hugging Face, OpenAI's sign-in and ChatGPT,
+- **Egress:** the allowlist in the manifest (Hugging Face, ClamAV's signatures when
+  `malware_scan` is on, OpenAI's sign-in and ChatGPT,
   ollama.com, Google's sign-in and Gemini API hosts, GitHub's release download for
   Google's CLI, and the cloud presets). Each host is commented there.
 

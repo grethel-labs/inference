@@ -7,7 +7,12 @@
 2. The download goes into a quarantine folder that no configuration names, and is
    kept only with its pinned size and SHA-256 (files.fetch).
 3. The whole file is checked again there: the same parse, the layout, zeros in every
-   padding. Only then is it moved to where the engine finds models.
+   padding.
+4. Only if it is turned on: ClamAV scans it there (malware.py), for known malware by
+   signature. A finding refuses it; a file too large for ClamAV is admitted with the
+   record "not scanned by ClamAV: larger than N bytes", never called clean.
+
+Only then is it moved to where the engine finds models.
 
 The engine never uses a template from a file: it gets a reviewed one from templates/
 (render.presets). A file whose template looks like an attack is refused all the same,
@@ -32,7 +37,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from inference import files, gguf
+from inference import files, gguf, malware
 from inference.config import PICKLE, File
 
 VERSION = 1  # of these checks: a file checked by an older version is checked again
@@ -181,12 +186,16 @@ def check(path: Path, file: File, accept: Iterable[str] = ()) -> dict[str, Any]:
 
 
 class Screen:
-    """The checks for one models folder: its quarantine and its record of results."""
+    """The checks for one models folder: its quarantine and its record of results.
+    With a `scanner` (inference/malware.py) ClamAV scans every file too, last, while it is
+    still in quarantine.
+    """
 
-    def __init__(self, models: Path) -> None:
+    def __init__(self, models: Path, scanner: malware.Scanner | None = None) -> None:
         self.models = models
         self.quarantine = models / ".quarantine"
         self.record = models / ".screening.json"
+        self.scanner = scanner
 
     def results(self) -> dict[str, Any]:
         try:
@@ -200,9 +209,31 @@ class Screen:
         found[sha] = {"version": VERSION, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **result}
         files.write(self.record, json.dumps(found, indent=1, sort_keys=True) + "\n", 0o644)
 
-    def passed(self, file: File, target: Path) -> bool:
+    def _checked(self, file: File, target: Path) -> dict[str, Any] | None:
+        """The record of a file these checks admitted, if it is still there."""
         entry = self.results().get(file.sha256, {})
-        return target.exists() and entry.get("result") == "passed" and entry.get("version") == VERSION
+        ok = target.exists() and entry.get("result") == "passed" and entry.get("version") == VERSION
+        return entry if ok else None
+
+    def passed(self, file: File, target: Path) -> bool:
+        entry = self._checked(file, target)
+        if entry is None:
+            return False
+        # With the scan on, a file admitted before it was on is scanned once too.
+        return self.scanner is None or (entry.get("clamav") or {}).get("result") in ("clean", "not_scanned")
+
+    def _scan(self, held: Path, file: File) -> dict[str, Any]:
+        """ClamAV on the file in quarantine. Raises `Refused` for a finding, or when it
+        cannot scan a file it should.
+        """
+        assert self.scanner is not None  # noqa: S101 - only called with one
+        try:
+            found = self.scanner.scan(held, self.quarantine / ".clamav")
+        except malware.Unavailable as exc:
+            raise Refused(f"{file.url}: {exc}") from None
+        if found["result"] == "found":
+            raise _Found(f"{file.url}: ClamAV found {found['signature']}", found)
+        return found
 
     def admit(self, file: File, target: Path, accept: Iterable[str] = ()) -> bool:
         """Make `target` the checked file. Returns whether it was downloaded now. Raises
@@ -211,6 +242,14 @@ class Screen:
         accept = list(accept)
         if self.passed(file, target):
             return False
+        before = self._checked(file, target)
+        if before is not None:  # admitted before the scan was turned on: only the scan is missing
+            return self._scan_admitted(file, target, before)
+        if self.scanner is not None and file.size <= malware.MAX_FILE and (why := self.scanner.problem()):
+            reason = f"{file.url}: not downloaded: the ClamAV scan is on, and {why}"
+            self._note(file.sha256, result="refused", reason=reason, url=file.url)
+            files.say(f"refused: {reason}")
+            raise Refused(reason)
         self.quarantine.mkdir(mode=0o700, parents=True, exist_ok=True)
         held = self.quarantine / target.name
         report: dict[str, Any] = {}
@@ -231,6 +270,12 @@ class Screen:
                     raise  # a broken connection: the part is kept and the next try goes on from it
                 downloaded = True
             report["after"] = check(held, file, accept)
+            if self.scanner is not None:
+                try:
+                    report["clamav"] = self._scan(held, file)
+                except _Found as found:
+                    report["clamav"] = found.result
+                    raise
         except Refused as exc:
             for leftover in self.quarantine.glob(target.name + "*"):
                 leftover.unlink(missing_ok=True)
@@ -240,5 +285,43 @@ class Screen:
         os.replace(held, target)
         held.with_name(held.name + ".verified").unlink(missing_ok=True)
         self._note(file.sha256, result="passed", url=file.url, **report)
-        files.say(f"{target.name}: checked (GGUF layout, padding, templates, SHA-256) and admitted")
+        scanned = f"; {_said(report['clamav'])}" if "clamav" in report else ""
+        files.say(f"{target.name}: checked (GGUF layout, padding, templates, SHA-256) and admitted{scanned}")
         return downloaded
+
+    def _scan_admitted(self, file: File, target: Path, before: dict[str, Any]) -> bool:
+        """A file the other checks admitted before ClamAV was on: scanned where it is (an
+        engine may be reading it). If ClamAV cannot scan now, the file stays as it was and
+        is tried at the next start; its record says so.
+        """
+        kept = {k: v for k, v in before.items() if k not in ("version", "at", "result", "clamav")}
+        try:
+            found = self._scan(target, file)
+        except _Found as exc:
+            for path in (target, target.with_name(target.name + ".verified")):
+                path.unlink(missing_ok=True)
+            self._note(file.sha256, result="refused", reason=str(exc), **{**kept, "clamav": exc.result})
+            files.say(f"refused: {exc}")
+            raise
+        except Refused as exc:
+            pending = {"result": "pending", "reason": f"not scanned by ClamAV yet: {str(exc).split(': ', 1)[-1]}"}
+            self._note(file.sha256, result="passed", **{**kept, "clamav": pending})
+            files.say(f"{target.name}: {pending['reason']}; it stays, as it was admitted before the scan was on")
+            return False
+        self._note(file.sha256, result="passed", **{**kept, "clamav": found})
+        files.say(f"{target.name}: {_said(found)}")
+        return False
+
+
+class _Found(Refused):
+    """ClamAV found something; carries its result for the record."""
+
+    def __init__(self, message: str, result: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.result = result
+
+
+def _said(found: dict[str, Any]) -> str:
+    if found["result"] == "found":
+        return f"ClamAV found {found.get('signature')}"
+    return "scanned by ClamAV: clean" if found["result"] == "clean" else str(found.get("reason", found["result"]))

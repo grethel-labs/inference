@@ -49,6 +49,16 @@ Engine builds are chosen by hand: a llama.cpp release, its archive's SHA-256, tr
 before it is written into `examples/config.json` or `container/engine.json`. Nothing
 updates itself.
 
+## ClamAV scan of model files
+
+Off by default. On a host, add `"malware_scan": "on"` to the configuration and run
+`upgrade`: it installs the distribution's `clamav` and `clamav-freshclam`, waits for the
+first signatures, and scans every model file ClamAV can read whole (up to 2147483645
+bytes); files already there are scanned where they are. In a container:
+`INFERENCE_MALWARE_SCAN=on`. `status` shows `malware_scan`: the signatures' versions and
+age and whether a scan can run. Plan for about 1.2 GB more memory while a file is
+scanned. What it adds and what it does not: [model-files.md](model-files.md#clamav).
+
 ## Certificates
 
 `apply` (or the container's first start) makes a certificate authority that belongs to

@@ -8,7 +8,9 @@
 #
 # Needs docker (or RUNTIME=podman), python3 and a network. It downloads two small models
 # through the proxy: Qwen3 0.6B (397 MB, its chat template knows tools) and SmolLM2 135M
-# (94 MB), both Apache-2.0.
+# (94 MB), both Apache-2.0. The CPU image also tries the ClamAV scan for real
+# (INFERENCE_MALWARE_SCAN=on): its signatures come through the proxy from
+# database.clamav.net (about 110 MB, once per run).
 set -euo pipefail
 
 IMAGE=${1:?usage: ci-container.sh IMAGE [cpu|vulkan]}
@@ -36,7 +38,7 @@ print(d if isinstance(d,str) else json.dumps(d))' "$1"; }
 
 cleanup() {
   "$RUNTIME" rm -f $P-api $P-egress >/dev/null 2>&1 || true
-  "$RUNTIME" volume rm -f $P-models $P-state >/dev/null 2>&1 || true
+  "$RUNTIME" volume rm -f $P-models $P-state $P-scan >/dev/null 2>&1 || true
   "$RUNTIME" network rm $P-sealed $P-out >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -89,7 +91,7 @@ step "a network without a way out, and a proxy that allows the model source only
 cat > "$WORK/squid.conf" <<'SQUID'
 http_port 3128
 max_filedescriptors 4096
-acl allowed dstdomain huggingface.co .hf.co
+acl allowed dstdomain huggingface.co .hf.co database.clamav.net
 acl SSL_ports port 443
 acl CONNECT method CONNECT
 http_access deny CONNECT !SSL_ports
@@ -243,6 +245,102 @@ if [ -n "$PREVIOUS" ]; then
   wait_for running
   client "$SECOND" $MODEL >/dev/null || fail "the released image does not answer on the new image's data"
   echo "ok   the new image runs on the released image's data and the released image on the new one's; keys and authority stay"
+fi
+
+if [ "$VARIANT" = cpu ]; then
+  step "ClamAV on (INFERENCE_MALWARE_SCAN=on): signatures through the proxy, a model downloaded and scanned"
+  "$RUNTIME" rm -f $P-api >/dev/null
+  "$RUNTIME" run --rm "${FLOOR[@]}" --network none -v $P-models:/data/models --entrypoint sh "$IMAGE" \
+    -c 'rm -rf /data/models/* /data/models/.[!.]*'  # the model is downloaded again, into quarantine
+  SINCE=$(date +%s)
+  start "$IMAGE" -e INFERENCE_MODELS=$MODEL -e INFERENCE_API_KEY="$KEY" -e INFERENCE_MALWARE_SCAN=on
+  for _ in $(seq 600); do  # the volume still holds how the last container's start went: only a newer one counts
+    "$RUNTIME" exec $P-api inference status --format json > "$WORK/status.json" 2>/dev/null || true
+    found=$(field last_start.result < "$WORK/status.json" 2>/dev/null || true)
+    at=$(field last_start.at < "$WORK/status.json" 2>/dev/null || echo 0)
+    if [ "${at:-0}" -ge "$SINCE" ]; then
+      [ "$found" = running ] || [ "$found" = failed ] || [ "$found" = rolled_back ] && break
+    fi
+    [ "$("$RUNTIME" inspect -f '{{.State.Running}}' $P-api 2>/dev/null)" = true ] || break
+    sleep 1
+  done
+  log
+  grep "ClamAV" "$WORK/log" | sed 's/^/    /'
+  if grep -q "ClamAV: the signatures could not be updated" "$WORK/log"; then
+    # The CDN limits clients by address, and shared cloud runners are named as likely to be
+    # limited. Then only the refusal can be checked here: say so loudly, check that.
+    grep -Eq "429|403|cool-down|rate limit" "$WORK/log" || fail "freshclam failed, and not because the CDN limited this runner"
+    grep -q "not downloaded: the ClamAV scan is on, and ClamAV has no signatures yet" "$WORK/log" \
+      || fail "without signatures the download was not refused"
+    echo "NOT VERIFIED on this run: ClamAV's CDN refused this runner (rate limit); the download was refused, as it must be"
+  else
+    [ "$found" = running ] || fail "the start with ClamAV on says '$found'"
+    "$RUNTIME" exec $P-api inference status --format json | field malware_scan > "$WORK/scan.json"
+    python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("    ", d)
+assert d["enabled"] and d["ready"] and d["age_days"] < 3, d' "$WORK/scan.json" || fail "ClamAV is not ready"
+    "$RUNTIME" exec $P-api python3 -c 'import json; r = json.load(open("/data/models/.screening.json"))
+found = [v["clamav"] for v in r.values() if v.get("result") == "passed"]
+assert found and all(c["result"] == "clean" for c in found), r
+print("ok   the model was scanned by ClamAV in quarantine:", found)'
+    grep -q "scanned by ClamAV: clean" "$WORK/log" || fail "the log does not say the model was scanned"
+    client "$KEY" $MODEL >/dev/null || fail "the scanned model does not answer"
+    [ "$("$RUNTIME" exec $P-api id -u)" = 10001 ] || fail "not as 10001"
+    # The EICAR test string is made here, in memory and in the container's /tmp, never as a
+    # file of this repository or a model file: a text file, given to the scan alone.
+    # shellcheck disable=SC2016 # Python, not the shell
+    "$RUNTIME" run --rm "${FLOOR[@]}" --network none -v $P-state:/data/state:ro --entrypoint python3 "$IMAGE" -c '
+import hashlib, json, sys
+sys.path.insert(0, "/app")
+from pathlib import Path
+from unittest import mock
+from inference import malware, screen
+from inference.config import File
+scanner = malware.for_container(Path("/data/state"))
+work = Path("/tmp/clamav-test")
+work.mkdir()
+sample = work / "sample.txt"
+sample.write_text("X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR" + "-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*")
+found = scanner.scan(sample, work / "tmp")
+assert found["result"] == "found" and "Eicar" in found["signature"], found
+print("ok   the EICAR test string is found:", found["signature"])
+plain = work / "plain.bin"
+plain.write_bytes(bytes(range(256)) * 4096)
+assert scanner.scan(plain, work / "tmp")["result"] == "clean"
+print("ok   a file without malware is clean")
+with mock.patch.object(malware, "MAX_FILE", 1000):
+    big = scanner.scan(plain, work / "tmp")
+assert big["result"] == "not_scanned" and "larger than 1000 bytes" in big["reason"], big
+print("ok   a file over the limit is not called clean:", big["reason"])
+held = work / "files"
+held.mkdir()
+target = held / "sample.bin"
+target.write_bytes(sample.read_bytes())
+sha = hashlib.sha256(target.read_bytes()).hexdigest()
+url = "https://example.invalid/sample.bin"
+(held / ".screening.json").write_text(json.dumps({sha: {"result": "passed", "version": screen.VERSION, "url": url}}))
+try:
+    screen.Screen(held, scanner).admit(File(url, sha, target.stat().st_size), target)
+except screen.Refused as exc:
+    print("ok   refused by the checks:", exc)
+else:
+    raise SystemExit("FAIL the sample was admitted")
+record = json.loads((held / ".screening.json").read_text())[sha]
+assert not target.exists() and record["result"] == "refused" and record["clamav"]["result"] == "found", record
+print("ok   deleted, and the record says why")' || fail "the scan of the EICAR test string"
+  fi
+
+  step "ClamAV on without a way to its signatures: the download is refused, with the reason"
+  "$RUNTIME" volume create $P-scan >/dev/null
+  set +e
+  "$RUNTIME" run --rm "${FLOOR[@]}" --network $P-sealed -v $P-scan:/data -e INFERENCE_MODELS=$MODEL \
+    -e INFERENCE_MALWARE_SCAN=on "$IMAGE" fetch --format json > "$WORK/fetch.json"
+  CODE=$?
+  set -e
+  "$RUNTIME" volume rm -f $P-scan >/dev/null
+  cat "$WORK/fetch.json"
+  [ "$CODE" = 1 ] || fail "exit code $CODE, expected 1"
+  grep -q "ClamAV has no signatures yet" "$WORK/fetch.json" || fail "not refused for the missing signatures"
+  echo "ok   refused before the download"
 fi
 
 step "the hosts the proxy was asked for (everything the service needed from outside)"
