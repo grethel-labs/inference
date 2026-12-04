@@ -349,6 +349,14 @@ class Keys(GatewayCase):
         self.assertIn("default-src 'none'", headers["content-security-policy"])
         self.assertIn(b"<html lang=\"en\">", raw)
         self.assertEqual(self.b.raw("GET", "/ui/../server.py", key=None)[0], 404)
+        for name in ("app.js", "app.css"):
+            status, raw, headers = self.b.raw("GET", f"/ui/{name}", key=None)
+            self.assertEqual(status, 200, name)
+        page = (ROOT / "gateway" / "ui" / "index.html").read_text()
+        script = (ROOT / "gateway" / "ui" / "app.js").read_text()
+        self.assertNotIn("style=", page)  # the policy allows no inline style or script
+        self.assertNotRegex(page, r"<script>")
+        self.assertNotIn("innerHTML", script)  # no HTML is made from data
 
     def test_nothing_signed_in_offers_nothing(self) -> None:
         self.assertEqual(self.b.ids(), [])
@@ -652,7 +660,8 @@ class CodexBackend(GatewayCase):
         argv = json.loads((self.b.s.home("codex") / "last-exec.json").read_text())["argv"]
         self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.2-sol")
         # Taken out of the aliases: still callable by its id.
-        self.assertEqual(self.b.admin("POST", "/models/codex:gpt-6.1-terra/settings", {"in_aliases": False})[0], 200)
+        # The page sends ids encoded (codex%3A…): the same model.
+        self.assertEqual(self.b.admin("POST", "/models/codex%3Agpt-6.1-terra/settings", {"in_aliases": False})[0], 200)
         self.assertEqual(self.b.aliases()["codex:medium"], "codex:gpt-6.2-sol")
         self.assertEqual(self.b.chat("codex:gpt-6.1-terra")[0], 200)
         # Hidden: neither listed nor callable.

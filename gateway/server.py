@@ -264,7 +264,7 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self, method: str) -> None:
         started = time.monotonic()
         parsed = urllib.parse.urlsplit(self.path)
-        path, query = parsed.path, urllib.parse.parse_qs(parsed.query)
+        path, query = urllib.parse.unquote(parsed.path), urllib.parse.parse_qs(parsed.query)
         status = 0
         try:
             if path.startswith("/v1/") or path in ("/models", "/chat/completions"):

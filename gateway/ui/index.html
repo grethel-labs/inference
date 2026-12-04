@@ -1,2 +1,101 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>Gateway</title></head><body></body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Inference gateway</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <h1>Inference gateway</h1>
+  <p id="version" class="muted"></p>
+  <button type="button" id="sign-out" hidden>Sign out</button>
+</header>
+
+<main id="main" tabindex="-1">
+  <p id="notice" role="status" aria-live="polite"></p>
+
+  <section id="sign-in" hidden aria-labelledby="sign-in-title">
+    <h2 id="sign-in-title">Sign in</h2>
+    <form id="sign-in-form">
+      <label for="password">Admin password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <p class="hint">The setting <code>admin_password</code> of this application. The client key does not open this page.</p>
+      <button type="submit">Sign in</button>
+    </form>
+  </section>
+
+  <div id="panels" hidden>
+    <nav aria-label="Sections">
+      <ul>
+        <li><a href="#models-title">Models</a></li>
+        <li><a href="#local-title">Local downloads</a></li>
+        <li><a href="#subs-title">Subscriptions</a></li>
+        <li><a href="#cloud-title">Cloud connections</a></li>
+        <li><a href="#errors-title">Health and errors</a></li>
+      </ul>
+    </nav>
+
+    <section aria-labelledby="models-title">
+      <h2 id="models-title">Models</h2>
+      <p class="hint">Scores run from 0 to 100; a higher price score means cheaper. Aliases: <em>high</em> takes the best
+        performance, <em>medium</em> the best price-performance, <em>low</em> the cheapest above the floor. A model left out of
+        the aliases stays callable by its id; a hidden one is neither listed nor callable.</p>
+      <div id="aliases"></div>
+      <div id="models"></div>
+    </section>
+
+    <section aria-labelledby="local-title">
+      <h2 id="local-title">Local downloads</h2>
+      <p class="hint">Models of the model table. A download is checked against its SHA-256; the engine restarts to offer it.</p>
+      <div id="local"></div>
+    </section>
+
+    <section aria-labelledby="subs-title">
+      <h2 id="subs-title">Subscriptions</h2>
+      <p class="hint">Sign in with your own plan. Its terms apply to your account. Gemini through Google's CLI is at your own risk.</p>
+      <div id="subs"></div>
+    </section>
+
+    <section aria-labelledby="cloud-title">
+      <h2 id="cloud-title">Cloud connections</h2>
+      <div id="cloud"></div>
+      <form id="cloud-form">
+        <fieldset>
+          <legend>Add a connection</legend>
+          <label for="c-preset">Provider</label>
+          <select id="c-preset" name="preset"></select>
+          <label for="c-id">Name (model ids start with it)</label>
+          <input id="c-id" name="id" pattern="[a-z][a-z0-9\-]{1,30}" required aria-describedby="c-id-hint">
+          <p id="c-id-hint" class="hint">Small letters, digits and hyphens, e.g. anthropic.</p>
+          <label for="c-kind">API</label>
+          <select id="c-kind" name="kind">
+            <option value="openai">OpenAI-compatible</option>
+            <option value="anthropic">Anthropic Messages</option>
+            <option value="ollama-cloud">Ollama Cloud</option>
+          </select>
+          <label for="c-base">Address</label>
+          <input id="c-base" name="base_url" type="url" placeholder="https://" required>
+          <label for="c-key">API key</label>
+          <input id="c-key" name="api_key" type="password" autocomplete="off" required aria-describedby="c-key-hint">
+          <p id="c-key-hint" class="hint">Kept encrypted and never shown again.</p>
+          <label for="c-models">Only these models (optional, separated by commas)</label>
+          <input id="c-models" name="models">
+          <button type="submit">Add</button>
+        </fieldset>
+      </form>
+    </section>
+
+    <section aria-labelledby="errors-title">
+      <h2 id="errors-title">Health and errors</h2>
+      <div id="health"></div>
+      <div id="errors"></div>
+    </section>
+  </div>
+</main>
+</body>
+</html>
