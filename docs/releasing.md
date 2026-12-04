@@ -49,6 +49,11 @@ The signature says: this image was built by this repository's release workflow a
 tag. It says nothing about llama.cpp's own build; its archive is taken from the upstream
 release and checked against the SHA-256 in `container/engine.json`.
 
+The SBOMs (one per architecture, also attached to the GitHub release) list the Debian
+packages of the image. llama.cpp's binaries are not in them: they come from that archive,
+not from a package. Their build and checksum are in `/opt/inference/engine.json` in the
+image.
+
 ## Changing the engine in the image
 
 Pick an upstream release (the current one was at least two weeks old when chosen),
