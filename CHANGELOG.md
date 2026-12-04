@@ -3,6 +3,13 @@
 Versions follow [docs/releasing.md](docs/releasing.md). While the version is `0.x`, any
 release may change the configuration, the commands or the container's interface.
 
+## Unreleased
+
+- `health` and `bench` wait up to half an hour for a chat answer instead of ten minutes:
+  a long prompt on a CPU takes minutes.
+- The checks try the move from the released image to the image being built and back, on
+  the same data volumes. The OpsTend adapter manifests name the released images by digest.
+
 ## 0.1.0 (2026-12-03)
 
 First pre-release.
