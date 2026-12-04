@@ -141,9 +141,9 @@ def call(method, path, token, body=None, headers=None):
         headers={"authorization": f"Bearer {token}", "content-type": "application/json", **(headers or {})})
     try:
         with opener.open(request, timeout=120) as answer:
-            return answer.status, json.loads(answer.read() or b"{}"), dict(answer.headers)
+            return answer.status, json.loads(answer.read() or b"{}"), {k.lower(): v for k, v in answer.headers.items()}
     except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read() or b"{}"), dict(exc.headers)
+        return exc.code, json.loads(exc.read() or b"{}"), {k.lower(): v for k, v in exc.headers.items()}
 status, found, _ = call("GET", "/v1/models", key)
 ids = [m["id"] for m in found["data"]]
 assert status == 200 and found["scope"] == "local" and f"local:{model}" in ids and "local:high" in ids, found
@@ -151,8 +151,8 @@ entry = next(m for m in found["data"] if m["id"] == f"local:{model}")
 assert entry["loaded"] and entry["memory_mb"] and entry["size_bytes"] and "scores" in entry, entry
 status, found, headers = call("POST", "/v1/chat/completions", key,
     {"model": "local:high", "messages": [{"role": "user", "content": "Say OK."}], "max_tokens": 8})
-assert status == 200 and headers.get("X-Model-Resolved") == f"local:{model}" and found["model"] == f"local:{model}", (status, found, headers)
-print("ok   local:high answered as", headers.get("X-Model-Resolved"))
+assert status == 200 and headers.get("x-model-resolved") == f"local:{model}" and found["model"] == f"local:{model}", (status, found, headers)
+print("ok   local:high answered as", headers.get("x-model-resolved"))
 assert call("GET", "/admin/v1/status", key)[0] == 401, "the client key opens the management API"
 assert call("GET", "/v1/models", admin)[0] == 401, "the admin password works as a client key"
 status, found, _ = call("GET", "/admin/v1/local/models", admin)

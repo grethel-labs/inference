@@ -25,8 +25,9 @@ it switches, restarts and runs `health` (the default model answers, and calls a 
 its entry says `tools`). If that fails it puts the previous configuration back, restarts
 and reports `rolled_back` with the reason, exit code 1. Going back downloads nothing: the
 previous engine folder and model files are still there, and the configuration that last
-ran healthy is kept in `/etc/inference/applied.json`. A broken download never gets that
-far: the old server is not touched.
+ran healthy is kept in `/etc/inference/applied.json`. A broken download, or a model file
+that fails its checks ([model-files.md](model-files.md)), never gets that far: the old
+server is not touched, and the reason is in `/var/lib/inference/models/.screening.json`.
 
 `apply` does the same without the way back; use it for the first installation.
 
