@@ -380,6 +380,9 @@ class Keys(GatewayCase):
         self.assertEqual(self.b.call("GET", "/v1/nothing")[0], 404)
         self.assertEqual(self.b.call("GET", "/v1/models?scope=all")[0], 400)
         self.assertEqual(self.b.admin("POST", "/subscriptions/claude/sign-in")[0], 404)
+        # A name a command line tool would read as an option never reaches it.
+        status, found = self.b.chat("codex:--dangerously-bypass-approvals-and-sandbox")
+        self.assertEqual((status, found["error"]["code"]), (400, "invalid_model"))
 
     def test_the_connection_waits_for_a_model(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "no model yet"):

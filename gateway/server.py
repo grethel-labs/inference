@@ -34,7 +34,7 @@ from gateway.cloud import PRESETS, Connections
 from gateway.common import CLASSES, ERRORS, GatewayError, Model, Relay, Source, chunks, log, within
 from gateway.local import Engine
 from gateway.settings import Settings
-from gateway.subscription import KINDS, Backend
+from gateway.subscription import KINDS, SLUG, Backend
 
 BODY_MAX = 8 * 1024 * 1024
 UI = Path(__file__).resolve().parent / "ui"
@@ -96,6 +96,9 @@ class Gateway:
             raise GatewayError(404, f"the model {model!r} is hidden by the administrator", "model_hidden")
         if slug == "default" and isinstance(source, Backend) and prefix in ("codex", "gemini"):
             return source, None, model
+        if slug and isinstance(source, Backend) and not SLUG.fullmatch(slug):
+            # A command line tool gets the name as an argument: never something it reads as an option.
+            raise GatewayError(400, f"{model!r} is not a model name", "invalid_model")
         if slug and source.ready() and source.offers(model) is False:
             raise GatewayError(404, f"the model {model!r} is not offered (any more); GET /v1/models lists what is",
                                "model_not_found")  # fmt: skip
@@ -250,6 +253,8 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("content-length", "0"))
         except ValueError:
             raise GatewayError(400, "content-length is not a number") from None
+        if size < 0:
+            raise GatewayError(400, "content-length is negative")
         if size > BODY_MAX:
             raise GatewayError(413, f"the request is larger than {BODY_MAX} bytes", "request_too_large")
         raw = self.rfile.read(size) if size else b"{}"
