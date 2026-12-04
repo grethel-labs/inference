@@ -82,4 +82,3 @@ notes:
   - Clients must trust the service's certificate authority; the action "Show the connection data" prints it.
   - Not tried in a container with a GPU. The memory limit is sized for qwen3.6-35b-a3b on a GPU that shares the machine's memory.
   - The setting malware_scan does not change the memory limit. With it on, raise the service's memory by about 1.5 GB (ClamAV holds its signatures, upwards of 1.2 GB, while it scans) or a scan may end out of memory and the file is refused.
-  - The setting malware_scan needs an image released with it; the image named here is older and ignores it. The release's own manifest names a new enough one.
