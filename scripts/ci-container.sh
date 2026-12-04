@@ -252,10 +252,15 @@ if [ "$VARIANT" = cpu ]; then
   "$RUNTIME" rm -f $P-api >/dev/null
   "$RUNTIME" run --rm "${FLOOR[@]}" --network none -v $P-models:/data/models --entrypoint sh "$IMAGE" \
     -c 'rm -rf /data/models/* /data/models/.[!.]*'  # the model is downloaded again, into quarantine
+  SINCE=$(date +%s)
   start "$IMAGE" -e INFERENCE_MODELS=$MODEL -e INFERENCE_API_KEY="$KEY" -e INFERENCE_MALWARE_SCAN=on
-  for _ in $(seq 600); do
-    found=$("$RUNTIME" exec $P-api inference status --format json 2>/dev/null | field last_start.result 2>/dev/null || true)
-    [ "$found" = running ] || [ "$found" = failed ] || [ "$found" = rolled_back ] && break
+  for _ in $(seq 600); do  # the volume still holds how the last container's start went: only a newer one counts
+    "$RUNTIME" exec $P-api inference status --format json > "$WORK/status.json" 2>/dev/null || true
+    found=$(field last_start.result < "$WORK/status.json" 2>/dev/null || true)
+    at=$(field last_start.at < "$WORK/status.json" 2>/dev/null || echo 0)
+    if [ "${at:-0}" -ge "$SINCE" ]; then
+      [ "$found" = running ] || [ "$found" = failed ] || [ "$found" = rolled_back ] && break
+    fi
     [ "$("$RUNTIME" inspect -f '{{.State.Running}}' $P-api 2>/dev/null)" = true ] || break
     sleep 1
   done
