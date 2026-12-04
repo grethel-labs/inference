@@ -127,7 +127,7 @@ client() {  # client ARGS…: a client in the same network with only the authori
 }
 
 step "a client through the gateway to the engine: an answer and a tool call"
-client /s/smoke.py --url https://gateway:9445 --ca /w/ca.pem --key "$KEY" --model "local:$MODEL" --wait 60
+client /s/smoke.py --url https://gateway:9445 --ca /w/ca.pem --key "$KEY" --model "local:$MODEL" --wait 60 --gateway
 
 step "the model list, aliases, keys and the management API"
 cat > "$WORK/api.py" <<'PY'
@@ -174,6 +174,60 @@ with opener.open(request, timeout=30) as answer:
 print("ok   page served with its policy; nothing signed in is offered")
 PY
 client /w/api.py "$KEY" "$ADMIN" "$MODEL" || fail "the API checks"
+
+step "model files are checked: a pickle is refused, a GGUF file of Hugging Face is pinned, checked and offered"
+cat > "$WORK/hub.py" <<'PY'
+import json, ssl, sys, time, urllib.error, urllib.request
+admin, wanted = sys.argv[1], json.load(open("/w/model-b.json"))["models"][0]["model"]
+context = ssl.create_default_context(cafile="/w/ca.pem")
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+def call(method, path, body=None):
+    request = urllib.request.Request("https://gateway:9445/admin/v1" + path, method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"authorization": f"Bearer {admin}", "content-type": "application/json"})
+    try:
+        with opener.open(request, timeout=120) as answer:
+            return answer.status, json.loads(answer.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read() or b"{}")
+    except OSError as exc:  # the engine restarts to offer a new model
+        return 0, {"error": str(exc)}
+status, found = call("GET", "/local/models")
+mine = [m for m in found["models"] if m["offered"]]
+assert mine and all(m["checks"]["result"] == "passed" for m in mine), mine
+print("ok   the table's model was checked before use:", json.dumps(mine[0]["checks"])[:400])
+repository, revision, file = "bartowski/SmolLM2-135M-Instruct-GGUF", wanted["url"].split("/")[-2], wanted["url"].split("/")[-1]
+status, found = call("POST", "/local/models", {"repository": repository, "revision": revision, "file": "pytorch_model.bin", "template": "chatml"})
+assert status == 400 and "only GGUF" in found["error"]["message"], (status, found)
+print("ok   a pickle file is refused:", found["error"]["message"])
+status, found = call("POST", "/local/models", {"repository": repository, "revision": revision, "file": file, "template": "chatml", "id": "smollm2-hub"})
+assert status == 200 and found["pinned"] == {"revision": revision, "sha256": wanted["sha256"], "size": wanted["size"]}, (status, found)
+print("ok   pinned from the Hub's API:", found["pinned"])
+end = time.monotonic() + 600
+while time.monotonic() < end:
+    status, found = call("GET", "/local/models")
+    entry = next((m for m in found.get("models", []) if m["id"] == "local:smollm2-hub"), None)
+    if entry and entry["offered"] and entry.get("state") not in (None, "not offered"):
+        break
+    assert "local:smollm2-hub" not in found.get("refused", {}), found["refused"]
+    time.sleep(5)
+assert entry and entry["checks"]["result"] == "passed", (status, found)
+print("ok   downloaded, checked and offered:", json.dumps(entry["checks"])[:600])
+status, found = call("DELETE", "/local/models/local:smollm2-hub")
+assert status == 200, found
+end = time.monotonic() + 300
+while time.monotonic() < end:  # the engine restarts once more, without it
+    status, found = call("GET", "/local/models")
+    states = {m["id"]: m.get("state") for m in found.get("models", [])} if status == 200 else {}
+    if mine[0]["id"] in states and states[mine[0]["id"]] != "not offered" and states.get("local:smollm2-hub") in (None, "not offered"):
+        break
+    time.sleep(5)
+else:
+    raise SystemExit(f"FAIL the engine did not come back without the model: {status} {found}")
+print("ok   removed again")
+PY
+cp "$HERE/tests/ci/model-b.json" "$WORK/model-b.json"
+client /w/hub.py "$ADMIN" || fail "the model file checks"
 
 step "a one-off action beside the running gateway, as OpsTend runs one"
 ONEOFF=(--rm --network "$P-sealed" --volumes-from "$P-gateway" --read-only --cap-drop=ALL

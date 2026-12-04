@@ -69,6 +69,7 @@ def main() -> int:
     parser.add_argument("--model", required=True)
     parser.add_argument("--wait", type=int, default=0, help="seconds to wait for the API to answer")
     parser.add_argument("--no-tool-call", action="store_true", help="for a model whose chat template knows no tools")
+    parser.add_argument("--gateway", action="store_true", help="the gateway in front of the engine: it has no metrics")
     args = parser.parse_args()
     client = Client(args.url, args.ca, args.key)
     failed: list[str] = []
@@ -144,10 +145,14 @@ def main() -> int:
     check("streaming sends events and ends", status == 200 and len(events) > 1 and events[-1] == "data: [DONE]", body[-300:])
 
     # llama.cpp's own metrics, behind the key. `autoload=false`: asking must not load a model.
-    status, body = client.call(f"/metrics?model={args.model}&autoload=false")
-    check("metrics with the key", status == 200 and b"llamacpp:" in body, (status, body[:200]))
-    status, body = client.call(f"/metrics?model={args.model}&autoload=false", key=None)
-    check("no metrics without a key", status == 401, status)
+    if args.gateway:
+        status, body = client.call(f"/metrics?model={args.model}&autoload=false", key=None)
+        check("the gateway shows no metrics", status != 200, status)
+    else:
+        status, body = client.call(f"/metrics?model={args.model}&autoload=false")
+        check("metrics with the key", status == 200 and b"llamacpp:" in body, (status, body[:200]))
+        status, body = client.call(f"/metrics?model={args.model}&autoload=false", key=None)
+        check("no metrics without a key", status == 401, status)
 
     # What stays shut: other people's prompts, changing the server, the web UI.
     status, _ = client.call(f"/slots?model={args.model}")

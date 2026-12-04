@@ -308,6 +308,9 @@ class Archives(unittest.TestCase):
 
 
 class Keys(GatewayCase):
+    def test_health_needs_no_key_and_says_nothing_else(self) -> None:
+        self.assertEqual(self.b.call("GET", "/health", key=None), (200, {"status": "ok"}))
+
     def test_the_model_api_needs_the_client_key(self) -> None:
         for method, path, body in (("GET", "/v1/models", None), ("POST", "/v1/chat/completions", {})):
             for key in (None, "wrong" * 10, KEY + "x", "", ADMIN):

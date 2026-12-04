@@ -270,6 +270,9 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/v1/") or path in ("/models", "/chat/completions"):
                 self._client()
                 status = self._api(method, path, query)
+            elif path == "/health" and method == "GET":  # as llama.cpp's: up or not, and nothing else
+                self._send(200, {"status": "ok"})
+                status = 200
             elif path == "/admin/v1/openapi.json" and method == "GET":
                 self._file(OPENAPI)
                 status = 200
