@@ -29,6 +29,16 @@ COPY inference /app/inference
 COPY models /app/models
 COPY templates /app/templates
 COPY container/engine.json /app/container/engine.json
+COPY container/clamav.json /app/container/clamav.json
+
+# ClamAV, used only with INFERENCE_MALWARE_SCAN=on (docs/model-files.md): Debian's
+# packages in the version pinned in container/clamav.json, kept only with their SHA-256.
+# Its signatures are not part of the image: freshclam fetches them into /data/state.
+RUN set -eu; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update -q; \
+    python3 -B /app/bin/container build-scanner --arch "$TARGETARCH" --format json; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
 # The engine: downloaded once, here, and kept only if it has its pinned checksum.
 RUN set -eu; \

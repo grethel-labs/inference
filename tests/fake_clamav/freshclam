@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""A stand-in for ClamAV's freshclam in the unit tests. It reads the configuration it is
+given, keeps a copy (`freshclam.seen`) and, unless the file `stub-update` of the database
+folder says `fail`, writes signature files with a current header.
+"""
+
+import sys
+import time
+from pathlib import Path
+
+conf = Path(next(a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--config-file=")))
+lines = dict(line.split(" ", 1) for line in conf.read_text().splitlines() if line)
+database = Path(lines["DatabaseDirectory"])
+(database / "freshclam.seen").write_text(conf.read_text() + "argv " + " ".join(sys.argv[1:]) + "\n")
+stub = database / "stub-update"
+if stub.exists() and stub.read_text().strip() == "fail":
+    print("WARNING: Can't download daily.cvd from https://database.clamav.net/daily.cvd")
+    print("ERROR: Unexpected error when attempting to update database: daily")
+    sys.exit(52)
+for name, version in (("main", 63), ("daily", 28201), ("bytecode", 339)):
+    head = f"ClamAV-VDB:04 Dec 2026 06-28 +0000:{version}:100:90:md5:dsig:stub:{int(time.time())}"
+    (database / f"{name}.cvd").write_bytes(head.encode().ljust(512, b" "))
+print("daily.cvd updated (version: 28201)")

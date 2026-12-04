@@ -53,6 +53,7 @@ For both:
 | `INFERENCE_PRUNE` | `1`: after a healthy start, delete model files the configuration no longer names (default `0`) |
 | `INFERENCE_START_SECONDS` | how long the default model may take to load and answer (default 1800) |
 | `INFERENCE_VULKAN_DEVICES` | Vulkan device numbers for llama.cpp, e.g. `0`. Default: every GPU it finds; a software renderer only when named here. |
+| `INFERENCE_MALWARE_SCAN` | `on`: ClamAV scans every model file it can read whole (up to 2147483645 bytes), last, in quarantine; a finding refuses the file. `off` (default). Its signatures come from `database.clamav.net` through the proxy into `/data/state/clamav/`, at start and daily; without them, downloads it would scan are refused. Needs about 1.2 GB more memory during a scan. In a mounted configuration: `"malware_scan": "on"`; the variable, when set, decides. See [model-files.md](model-files.md#clamav). |
 | `INFERENCE_CONTROL_PORT` | a second HTTPS port (e.g. 9446) for the gateway's control API, with the same certificate and the client's key: the model table, downloads with progress and the checks of each file, GGUF files of Hugging Face, removal. Off without it. Models added there are kept in `/data/state` (`added.json`, `custom.json`). |
 
 Nothing else from the environment reaches llama.cpp: it is started with a fixed, short
@@ -65,7 +66,8 @@ environment, so `LLAMA_ARG_…` variables and proxy settings do not apply to it.
    part by range requests, then downloaded into `/data/models/.quarantine/` (resuming a
    partial file), checked whole there, and only then moved to
    `/data/models/<sha256>.gguf`. A file that fails is deleted and the reason recorded
-   (`/data/models/.screening.json`). The reviewed chat templates of the models are
+   (`/data/models/.screening.json`). With `INFERENCE_MALWARE_SCAN=on`, freshclam first
+   updates ClamAV's signatures and ClamAV scans each file last, still in quarantine. The reviewed chat templates of the models are
    copied to `/data/state/templates/`; the engine uses them, never a file's own.
 3. On the first start: the service's own key, the given key if there is one, a
    certificate authority and a server certificate for `INFERENCE_NAMES`. On later starts:

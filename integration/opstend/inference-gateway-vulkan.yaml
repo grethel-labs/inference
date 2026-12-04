@@ -64,6 +64,14 @@ settings:
     env: INFERENCE_CONTEXT
     service: engine
     help: Leave empty for each model's value in the table. A larger window needs more memory.
+  - name: malware_scan
+    label: Scan downloaded models with ClamAV
+    type: select
+    options: ["off", "on"]
+    default: "off"
+    env: INFERENCE_MALWARE_SCAN
+    service: engine
+    help: An extra check for known malware, after the others. Files over 2 GiB are not scanned. Needs about 1.2 GB more memory during a scan and fetches signatures daily from database.clamav.net.
   - name: default_scope
     label: Models listed by default
     type: select
@@ -123,6 +131,8 @@ network:
     # the engine's model downloads
     - huggingface.co
     - "*.hf.co"
+    # ClamAV's signatures for the engine (freshclam); used only when the setting malware_scan is on
+    - database.clamav.net
     # ChatGPT through the Codex CLI
     - auth.openai.com
     - chatgpt.com
@@ -191,3 +201,4 @@ notes:
   - A cloud connection to an address other than the listed providers needs its host in the egress allowlist.
   - The first start downloads the local model before the engine answers; qwen3.6-35b-a3b is 22.9 GB.
   - Not tried in a container with a GPU. The engine's memory limit is sized for qwen3.6-35b-a3b on a GPU that shares the machine's memory.
+  - The setting malware_scan does not change the memory limit. With it on, raise the engine's memory by about 1.5 GB (ClamAV holds its signatures, upwards of 1.2 GB, while it scans) or a scan may end out of memory and the file is refused.

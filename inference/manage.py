@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from inference import backup as archive
-from inference import bench, certs, host, keys, render, screen, templates
+from inference import bench, certs, host, keys, malware, render, screen, templates
 from inference.api import Api
 from inference.config import Config, Model, parse
 from inference.render import Paths
@@ -48,6 +48,8 @@ def validate(config: Config, _args: argparse.Namespace) -> dict[str, Any]:
 def plan(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     paths = _paths(args)
     steps = []
+    if config.malware_scan and args.root == "/" and malware.for_host().problem():
+        steps.append(f"ClamAV: install {' and '.join(host.SCAN_PACKAGES)} and wait for its signatures")
     if not (host.engine_folder(config, paths) / "llama-server").exists():
         steps.append(f"download the engine {config.engine.url}")
     missing = 0
@@ -92,6 +94,7 @@ def _api(config: Config, paths: Paths) -> Api:
 
 
 RESTART_SECONDS = 120
+SIGNATURES_SECONDS = 900  # how long apply waits for clamav-freshclam's first download
 
 
 def _restart(config: Config, args: argparse.Namespace) -> str:
@@ -160,7 +163,14 @@ def apply(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     # Everything from elsewhere first: a download that fails changes nothing that runs.
     folder = host.install_engine(config, paths)
     paths.models.mkdir(parents=True, exist_ok=True)
-    checks = screen.Screen(paths.models)
+    scanner = malware.for_host() if config.malware_scan else None
+    checks = screen.Screen(paths.models, scanner)
+    scans = [f for m in config.models for f in m.files()
+             if f.size <= malware.MAX_FILE and not checks.passed(f, paths.model_file(f.sha256))]  # fmt: skip
+    if scanner is not None and scans and live:
+        why = malware.wait(scanner, SIGNATURES_SECONDS)  # the service fetches them after the install
+        if why:
+            host.say(f"ClamAV: {why}")
     for model in config.models:
         for file in model.files():
             checks.admit(file, paths.model_file(file.sha256), model.accept_template)
@@ -301,6 +311,7 @@ def status(config: Config, args: argparse.Namespace) -> dict[str, Any]:
         "observed": True,
         "service_state": active or "unknown",
         "certificate": certs.describe(paths.tls),
+        "malware_scan": malware.for_host().describe() if config.malware_scan else {"enabled": False},
     }
     if active == "active":
         api = _api(config, paths)

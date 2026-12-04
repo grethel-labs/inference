@@ -90,6 +90,20 @@ class AdapterTest(unittest.TestCase):
                 self.assertIn(action["command"][1], container.OPERATIONS)
         self.assertIsInstance(paths, render.ContainerPaths)
 
+    def test_the_clamav_scan_is_offered_and_off(self):
+        for name, adapter in self.adapters.items():
+            check_malware_scan(self, adapter, None)
+
+
+def check_malware_scan(test, adapter, service):
+    """The setting malware_scan: off unless chosen, and freshclam's one host allowed."""
+    found = next(s for s in adapter["settings"] if s["name"] == "malware_scan")
+    test.assertEqual((found["type"], found["options"], found["default"], found["env"], found.get("service")),
+                     ("select", ["off", "on"], "off", "INFERENCE_MALWARE_SCAN", service))  # fmt: skip
+    test.assertTrue(found["help"])
+    test.assertIn("database.clamav.net", adapter["network"]["egress_hosts"])
+    test.assertTrue(any("malware_scan" in note and "memory" in note for note in adapter["notes"]))
+
 
 
 GATEWAYS = ("inference-gateway.yaml", "inference-gateway-vulkan.yaml", "inference-gateway-remote.yaml")
@@ -182,7 +196,10 @@ class GatewayAdapterTest(unittest.TestCase):
                 self.assertLessEqual(set(settings["local_model"]["options"]), set(self.table))
                 self.assertGreater(adapter["resources"]["storage_gb"] * 1e9, chosen["size"], name)
                 self.assertEqual(bool(adapter.get("devices")), "vulkan" in name)
+                check_malware_scan(self, adapter, "engine")
             else:
+                self.assertNotIn("malware_scan", settings)
+                self.assertNotIn("database.clamav.net", hosts)
                 self.assertNotIn("local", settings["default_scope"]["options"])
 
 

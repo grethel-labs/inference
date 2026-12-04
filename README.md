@@ -42,7 +42,8 @@ subscription or cloud account.
   size and SHA-256. Anything else is deleted, not used.
 - **Checked model files:** only GGUF; the header is read by range requests before the
   download, the whole file is checked in quarantine before the engine may read it, and
-  the engine uses reviewed chat templates, never the one inside a file.
+  the engine uses reviewed chat templates, never the one inside a file. Optionally (off
+  by default) ClamAV scans each file it can read whole for known malware.
   [docs/model-files.md](docs/model-files.md) says what this finds and what it does not.
 - **Certificates that renew themselves:** a small certificate authority of the
   installation signs the server certificate. Clients trust the authority, so renewal

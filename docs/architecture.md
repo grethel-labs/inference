@@ -43,6 +43,8 @@ Two ways to run the same thing, from the same code:
 - `inference/gguf.py`, `inference/screen.py`: the checks of every model file before the
   engine may read it ([model-files.md](model-files.md)); `inference/templates.py` and
   `templates/`: the reviewed chat templates.
+- `inference/malware.py`: the optional ClamAV scan of model files (clamscan, and
+  freshclam for its signatures in a container); off by default.
 - `inference/control.py`: the engine's control API for the gateway (container only).
 - `gateway/`: the gateway; `bin/gateway` its entry point.
 - `inference/certs.py`: the authority and the server certificate (through `openssl`).
@@ -93,5 +95,10 @@ no capabilities, read-only system, private temp).
 - **Why a Python supervisor in the container:** downloads, keys, certificates and the
   way back must happen before and around the server; it is the same code as on the host,
   it forwards signals, and it gives the server a clean environment.
+- **Why ClamAV is optional, and clamscan rather than clamd:** it adds known-malware
+  signatures, not a check of GGUF; it reads no file over 2 GiB, needs about 1.2 GB of
+  memory for its signatures and a host for their updates. Off by default; when on, one
+  clamscan per admitted file holds that memory only while it scans
+  ([model-files.md](model-files.md#clamav)).
 - **Why no proxy of our own in front:** per-key rights would need one. That is a second
   server to secure and keep fast; llama.cpp's key check is used as it is.

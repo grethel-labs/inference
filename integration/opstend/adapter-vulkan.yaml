@@ -44,6 +44,13 @@ settings:
     type: number
     env: INFERENCE_CONTEXT
     help: Leave empty for the model's value in the table. A larger window needs more memory.
+  - name: malware_scan
+    label: Scan downloaded models with ClamAV
+    type: select
+    options: ["off", "on"]
+    default: "off"
+    env: INFERENCE_MALWARE_SCAN
+    help: An extra check for known malware, after the others. Files over 2 GiB are not scanned. Needs about 1.2 GB more memory during a scan and fetches signatures daily from database.clamav.net.
   - name: api_key
     label: API key for OpsTend
     type: secret
@@ -54,7 +61,12 @@ devices:
   - {kind: gpu, optional: false, reason: Runs the model on the GPU through Vulkan.}
 network:
   egress: allowlist
-  egress_hosts: [huggingface.co, "*.hf.co"]
+  egress_hosts:
+    # the model downloads
+    - huggingface.co
+    - "*.hf.co"
+    # ClamAV's signatures (freshclam); used only when the setting malware_scan is on
+    - database.clamav.net
 tests:
   - {name: The API port accepts connections, service: api, port: 9444, path: tcp}
 actions:
@@ -69,3 +81,5 @@ notes:
   - The first start downloads the model before the port opens; qwen3.6-35b-a3b is 22.9 GB.
   - Clients must trust the service's certificate authority; the action "Show the connection data" prints it.
   - Not tried in a container with a GPU. The memory limit is sized for qwen3.6-35b-a3b on a GPU that shares the machine's memory.
+  - The setting malware_scan does not change the memory limit. With it on, raise the service's memory by about 1.5 GB (ClamAV holds its signatures, upwards of 1.2 GB, while it scans) or a scan may end out of memory and the file is refused.
+  - The setting malware_scan needs an image released with it; the image named here is older and ignores it. The release's own manifest names a new enough one.

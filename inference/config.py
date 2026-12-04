@@ -113,6 +113,7 @@ class Config:
     defaults: dict[str, Any]
     models: list[Model]
     source: dict[str, Any] = field(default_factory=dict, compare=False)  # as it was given
+    malware_scan: bool = False  # ClamAV on every model file that fits (inference/malware.py)
 
     def canonical(self) -> str:
         """The configuration as text that is the same for the same content."""
@@ -160,7 +161,7 @@ def parse(raw: Any) -> Config:
         raw,
         "the configuration",
         {"service", "environment", "engine", "listen", "models"},
-        {"models_max", "defaults"},
+        {"models_max", "defaults", "malware_scan"},
     )
     if top["service"] != "inference":
         raise Invalid("service must be 'inference'")
@@ -236,6 +237,8 @@ def parse(raw: Any) -> Config:
         raise Invalid("models_max is how many models stay loaded at once, 1 to 16")
     if sum(m.default for m in models) > models_max:
         raise Invalid("more default models than may be loaded at once")
+    if top.get("malware_scan", "off") not in ("off", "on"):
+        raise Invalid("malware_scan is off or on: whether ClamAV scans model files (docs/model-files.md)")
     return Config(
         environment=top["environment"],
         engine=Engine(e["build"], e["backend"], e["arch"], e["sha256"]),
@@ -247,6 +250,7 @@ def parse(raw: Any) -> Config:
         defaults=options(top.get("defaults", {}), "defaults"),
         models=models,
         source=json.loads(json.dumps(raw)),
+        malware_scan=top.get("malware_scan") == "on",
     )
 
 

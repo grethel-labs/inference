@@ -17,12 +17,13 @@ import re
 import signal
 import socket
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from inference import certs, control, files, keys, manage, render, screen, table, templates
+from inference import certs, control, files, keys, malware, manage, render, screen, table, templates
 from inference.api import Api
 from inference.config import ARCHES, BACKENDS, SHA256, Config, Engine, Invalid, parse
 from inference.render import ContainerPaths
@@ -31,6 +32,8 @@ PORT = 9444
 CLIENT = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 HOSTNAME = re.compile(r"[A-Za-z0-9.:-]{1,253}")
 PINS = Path(__file__).resolve().parents[1] / "container" / "engine.json"
+SCANNER_PINS = Path(__file__).resolve().parents[1] / "container" / "clamav.json"
+APT_CACHE = Path("/var/cache/apt/archives")
 RENEW_CHECK_SECONDS = 12 * 3600
 STOP_SECONDS = 30
 
@@ -64,6 +67,7 @@ class Settings:
     go_back: bool
     start_seconds: int
     control_port: int | None = None  # the control API (inference/control.py); off unless set
+    malware_scan: bool | None = None  # INFERENCE_MALWARE_SCAN; None: as a mounted configuration says
     table: Path = table.TABLE  # the model table; another one for tests or an own list
 
 
@@ -123,6 +127,9 @@ def settings(env: dict[str, str]) -> Settings:
     control_port = _number(env, "INFERENCE_CONTROL_PORT", None, 1024, 65535)
     if control_port is not None and (control_port == port or api_key is None):
         raise Invalid("INFERENCE_CONTROL_PORT needs INFERENCE_API_KEY and a port of its own")
+    scan = env.get("INFERENCE_MALWARE_SCAN", "")
+    if scan not in ("", "off", "on"):
+        raise Invalid("INFERENCE_MALWARE_SCAN is off or on: whether ClamAV scans model files")
     assert port is not None and start is not None and models_max is not None  # noqa: S101 - defaults given
     return Settings(
         config_file=config_file,
@@ -142,6 +149,7 @@ def settings(env: dict[str, str]) -> Settings:
         go_back=env.get("INFERENCE_GO_BACK", "1") == "1",
         start_seconds=start,
         control_port=control_port,
+        malware_scan=None if scan == "" else scan == "on",
         table=Path(env.get("INFERENCE_TABLE") or table.TABLE),
     )
 
@@ -179,6 +187,10 @@ def raw_config(given: Settings, engine: dict[str, str], models: dict[str, dict[s
         raw["listen"] = listen
         raw.setdefault("environment", "container")
         raw["engine"] = engine
+        if given.malware_scan is not None:
+            raw.pop("malware_scan", None)
+            if given.malware_scan:
+                raw["malware_scan"] = "on"
         return raw
     if not given.models:
         raise Invalid("name the models: INFERENCE_MODELS (ids of the model table) or a configuration file")
@@ -188,7 +200,10 @@ def raw_config(given: Settings, engine: dict[str, str], models: dict[str, dict[s
         raise Invalid(f"{unknown[0]!r} is not in the model table; it has: {', '.join(sorted(models))}")
     if len(set(given.models)) != len(given.models):
         raise Invalid("INFERENCE_MODELS names a model twice")
+    # Only when on: a configuration without it is the same as before the option existed.
+    scan = {"malware_scan": "on"} if given.malware_scan else {}
     return {
+        **scan,
         "service": "inference",
         "environment": "container",
         "engine": engine,
@@ -221,6 +236,24 @@ def load(env: dict[str, str], paths: ContainerPaths) -> tuple[Settings, Config]:
 def names_of(config: Config) -> list[str]:
     own = [] if config.host in ("0.0.0.0", "::") else [config.host]  # noqa: S104
     return [*config.names, *own, socket.gethostname(), "localhost", "127.0.0.1"]
+
+
+def scanner_of(config: Config, paths: ContainerPaths) -> malware.Scanner | None:
+    """ClamAV, if the configuration turns it on; its signatures live in the state volume."""
+    return malware.for_container(paths.etc) if config.malware_scan else None
+
+
+def update_signatures(scanner: malware.Scanner, paths: ContainerPaths, env: dict[str, str]) -> dict[str, Any]:
+    """freshclam, into the state volume, through the environment's proxy."""
+    files.say("ClamAV: updating its signatures (freshclam)")
+    result = scanner.update(env, paths.run)
+    if result["result"] == "updated":
+        files.say(f"ClamAV: signatures {result['signatures']}")
+    else:
+        why = scanner.problem()
+        after = f"; until there are, model files ClamAV would scan are refused ({why})" if why else ""
+        files.say(f"ClamAV: the signatures could not be updated: {result['reason']}{after}")
+    return result
 
 
 def gpu_visible(dev: Path = Path("/dev/dri")) -> bool:
@@ -261,6 +294,8 @@ class Supervisor:
         self.wanted: str | None = None  # a signal asked for "stop" or "reload"
         self.reloads = 0
         self.serving = False
+        self.signed = -60.0  # when it was last looked whether freshclam is due (monotonic)
+        self.signing: threading.Thread | None = None
 
     # -- preparing ---------------------------------------------------------------
 
@@ -270,7 +305,7 @@ class Supervisor:
         for folder in (paths.models, paths.etc, paths.run, paths.cache, paths.run / "llama-cache"):
             folder.mkdir(parents=True, exist_ok=True)
         paths.etc.chmod(0o700)
-        checks = screen.Screen(paths.models)
+        checks = screen.Screen(paths.models, scanner_of(config, paths))
         for model in config.models:
             for file in model.files():
                 checks.admit(file, paths.model_file(file.sha256), model.accept_template)
@@ -408,11 +443,29 @@ class Supervisor:
 
         gpu = config.engine.backend == "vulkan" and gpu_visible()
         own = control.Control(self.paths, table.load(given.table), given.models, gpu, given.config_file is not None,
-                              changed)  # fmt: skip
+                              changed, scanner_of(config, self.paths))  # fmt: skip
         store = self.tls()
         server = control.ControlServer((given.host, given.control_port), own, given.api_key, store.cert, store.key)
         control.start(server)
         return server
+
+    def signatures(self, config: Config, wait: bool = False) -> None:
+        """ClamAV's signatures: at start (before any download) and then daily, beside
+        the running server.
+        """
+        scanner = scanner_of(config, self.paths)
+        busy = self.signing is not None and self.signing.is_alive()
+        if scanner is None or busy or time.monotonic() - self.signed < 60:
+            return
+        self.signed = time.monotonic()  # looked at once a minute; the record says when it is due
+        if not scanner.due():
+            return
+        if wait:
+            update_signatures(scanner, self.paths, self.env)
+            return
+        self.signing = threading.Thread(target=update_signatures, args=(scanner, self.paths, self.env), daemon=True,
+                                        name="freshclam")  # fmt: skip
+        self.signing.start()
 
     # -- process 1 ---------------------------------------------------------------
 
@@ -432,6 +485,7 @@ class Supervisor:
         self.paths.run.mkdir(parents=True, exist_ok=True)
         files.write(self.paths.pid, str(os.getpid()), 0o644)
         try:
+            self.signatures(config, wait=True)
             running = self.bring_up(given, config)
         except KeyboardInterrupt:
             self.stop()
@@ -470,6 +524,7 @@ class Supervisor:
                         return 1
                     self.serving = True
                     files.say(f"serving {', '.join(m.id for m in running.models)} on port {running.port}")
+            self.signatures(running)
             due = time.monotonic() - checked > RENEW_CHECK_SECONDS
             if self.wanted == "reload" or due:
                 reload, self.wanted, checked = self.wanted == "reload", None, time.monotonic()
@@ -506,6 +561,41 @@ def build_engine(args: argparse.Namespace, paths: ContainerPaths) -> dict[str, A
     return {"result": "built", **info}
 
 
+def build_scanner(args: argparse.Namespace, cache: Path = APT_CACHE) -> dict[str, Any]:
+    """While the image is built (as root): ClamAV from Debian, the pinned version, kept
+    only if its packages have their pinned SHA-256. It is in every image and runs only
+    with INFERENCE_MALWARE_SCAN=on.
+    """
+    pins = json.loads(SCANNER_PINS.read_text(encoding="utf-8"))
+    arch = {"x64": "amd64", "x86_64": "amd64", "aarch64": "arm64"}.get(args.arch, args.arch)
+    wanted: dict[str, str] = pins["packages"].get(arch, {})
+    if not wanted:
+        raise Invalid(f"no pinned ClamAV packages for {arch}")
+    version = pins["debian"]
+    # clamav-base needs a sysusers tool: the small one, not all of systemd.
+    names = [f"{name}={version}" for name in sorted(wanted)] + ["systemd-standalone-sysusers"]
+    apt = ["apt-get", "install", "-y", "-q", "--no-install-recommends"]
+    files.run(*apt, "--download-only", *names)
+    for name, checksum in wanted.items():
+        kind = "all" if name == "clamav-base" else arch
+        deb = cache / f"{name}_{version.replace(':', '%3a')}_{kind}.deb"
+        if not deb.is_file() or files.sha256(deb) != checksum:
+            raise RuntimeError(f"{deb.name} is missing or not the pinned file")
+    policy = Path("/usr/sbin/policy-rc.d")  # no service starts while an image is built
+    ours = not policy.exists()
+    if ours:
+        files.write(policy, "#!/bin/sh\nexit 101\n", 0o755)
+    try:
+        files.run(*apt, *names)
+    finally:
+        if ours:
+            policy.unlink(missing_ok=True)
+    found = files.run("clamscan", "--version").stdout.strip()
+    if not found.startswith(f"ClamAV {pins['upstream']}"):
+        raise RuntimeError(f"clamscan says {found!r}, pinned is {pins['upstream']}")
+    return {"result": "built", "clamav": found, "debian": version, "arch": arch}
+
+
 def status(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     paths: ContainerPaths = args.paths
     try:
@@ -519,6 +609,8 @@ def status(config: Config, args: argparse.Namespace) -> dict[str, Any]:
         if store is paths.given
         else certs.describe(store)
     )
+    scanner = scanner_of(config, paths)
+    found["malware_scan"] = scanner.describe() if scanner else {"enabled": False}
     try:
         api = manage._api(config, paths)
         if api.healthy():
@@ -531,7 +623,10 @@ def status(config: Config, args: argparse.Namespace) -> dict[str, Any]:
 def fetch(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     """Download the configured models and nothing else (e.g. before the first start)."""
     paths: ContainerPaths = args.paths
-    checks = screen.Screen(paths.models)
+    scanner = scanner_of(config, paths)
+    if scanner is not None and scanner.due():
+        update_signatures(scanner, paths, dict(os.environ))
+    checks = screen.Screen(paths.models, scanner)
     got = [
         file.url.rsplit("/", 1)[-1]
         for model in config.models

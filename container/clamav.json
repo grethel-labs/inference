@@ -1,0 +1,22 @@
+{
+  "name": "ClamAV",
+  "upstream": "1.4.6",
+  "upstream_published": "2026-08-07",
+  "debian": "1.4.6+dfsg-1~deb13u1",
+  "debian_published": "2026-10-17",
+  "license": "GPL-2.0-only",
+  "packages": {
+    "amd64": {
+      "clamav": "cd23850f8893d881f540cc7cb741699fcd73338e5f7b9730c0fd587b63b428a8",
+      "clamav-base": "6343829f6311cc66ec613a72c160abce4c13261a8e77352e1489f733c0394b04",
+      "clamav-freshclam": "64f97b51e30884f04638a93b43917666c009643cad492eb9970b1a75d7dcda88",
+      "libclamav12": "0f3cccaf5d425f1e2ffc19469889d02e1a8fa0c79404d6bc7c5b9d4f78e98685"
+    },
+    "arm64": {
+      "clamav": "b184556802581c72779a07e23d39db21504e6289c7b2d1f8d6743f1c7388c5bf",
+      "clamav-base": "6343829f6311cc66ec613a72c160abce4c13261a8e77352e1489f733c0394b04",
+      "clamav-freshclam": "0382eb9be199f22cdcbbbd18a404c0a6e9c59fba77483e6bbb2218c06b098f63",
+      "libclamav12": "27a81a3f39881af668fdb66ce4483641e058fa319823863552758dacae005133"
+    }
+  }
+}
