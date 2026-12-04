@@ -110,3 +110,77 @@ jobs:
           podman load --input "$RUNNER_TEMP/image.tar"
           podman images
           scripts/ci-podman.sh "$(podman images --format '{{.ID}}' | head -1)"
+
+  gateway:
+    name: Gateway with the engine (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: gateway
+        with:
+          context: .
+          file: container/gateway.Dockerfile
+          build-args: VERSION=0.0.0-ci
+          load: true
+          tags: inference-gateway:ci
+          provenance: false
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: container/Dockerfile
+          build-args: |
+            BACKEND=cpu
+            VERSION=0.0.0-ci
+          load: true
+          tags: inference:ci
+          provenance: false
+      - name: The image
+        env:
+          DIGEST: ${{ steps.gateway.outputs.digest }}
+        run: |
+          echo "image id: $DIGEST"
+          docker image inspect --format '{{.Size}} bytes, {{.Architecture}}' inference-gateway:ci
+      - run: scripts/ci-gateway.sh inference-gateway:ci inference:ci
+
+  gateway-podman:
+    name: Gateway with the engine under rootless Podman, with OpsTend's options
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: container/gateway.Dockerfile
+          build-args: VERSION=0.0.0-ci
+          outputs: type=oci,dest=${{ runner.temp }}/gateway.tar
+          tags: inference-gateway:ci
+          provenance: false
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: container/Dockerfile
+          build-args: |
+            BACKEND=cpu
+            VERSION=0.0.0-ci
+          outputs: type=oci,dest=${{ runner.temp }}/engine.tar
+          tags: inference:ci
+          provenance: false
+      - run: |
+          podman --version
+          gateway=$(podman load --quiet --input "$RUNNER_TEMP/gateway.tar" | sed -n 's/^Loaded image: //p' | tail -1)
+          engine=$(podman load --quiet --input "$RUNNER_TEMP/engine.tar" | sed -n 's/^Loaded image: //p' | tail -1)
+          echo "gateway: $gateway, engine: $engine"
+          RUNTIME=podman scripts/ci-gateway.sh "$gateway" "$engine"

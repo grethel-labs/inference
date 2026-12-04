@@ -1,0 +1,143 @@
+# yaml-language-server: $schema=./adapter.schema.json
+# OpsTend adapter for the AI gateway without local models: subscriptions and cloud APIs. See README.md beside
+# this file. The images are set by the release workflow (by digest) when a version is
+# published; this file names what the next release builds.
+id: inference-gateway-remote
+name: AI gateway (no local models)
+version: "0.1.0"
+description: One OpenAI-compatible API for your own subscriptions (ChatGPT through Codex, Gemini, Ollama) and cloud APIs with a key, with a management page.
+category: ai
+homepage: https://github.com/grethel-labs/inference
+provides: [ai-model]
+services:
+  - name: gateway
+    image: ghcr.io/grethel-labs/inference-gateway:unreleased
+    ports: [{container: 9445, exposure: lan}]
+    volumes:
+      - {name: gateway-state, path: /data/state, backup: true}
+      - {name: gateway-tools, path: /data/tools, backup: false}
+    health: {kind: tcp, port: 9445}
+    cpus: 2
+    memory_mb: 1024
+    read_only: true
+settings:
+  - name: names
+    label: Address or name clients use
+    type: string
+    required: true
+    env: GATEWAY_NAMES
+    service: gateway
+    help: Goes into the gateway's TLS certificate, e.g. the host's address. Several are separated by commas.
+  - name: default_scope
+    label: Models listed by default
+    type: select
+    options: [subscription, cloud]
+    default: cloud
+    env: GATEWAY_DEFAULT_SCOPE
+    service: gateway
+    help: What GET /v1/models lists without ?scope=. Each class includes the nearer ones (local, then subscriptions, then cloud).
+  - name: key_scope
+    label: Models the API key may use
+    type: select
+    options: [subscription, cloud]
+    default: cloud
+    env: GATEWAY_KEY_SCOPE
+    service: gateway
+    help: The farthest class a client with the key reaches.
+  - name: subscriptions
+    label: Subscription backends
+    type: string
+    default: codex,gemini,ollama
+    env: GATEWAY_BACKENDS
+    service: gateway
+    help: Which of codex, gemini and ollama are offered for signing in, separated by commas; empty for none.
+  - name: api_key
+    label: API key for clients
+    type: secret
+    generate: true
+    env: GATEWAY_API_KEY
+    service: gateway
+  - name: admin_password
+    label: Password of the management page
+    type: secret
+    generate: true
+    env: GATEWAY_ADMIN_PASSWORD
+    service: gateway
+    help: Opens the management page and API at /ui/. The client API key does not.
+  - name: secret_key
+    label: Key that encrypts stored API keys
+    type: secret
+    generate: true
+    env: GATEWAY_SECRET_KEY
+    service: gateway
+    help: The keys of cloud connections are kept encrypted with it. If it changes, those connections must be added again.
+resources: {cpus: 2, memory_mb: 1024, storage_gb: 2}
+network:
+  egress: allowlist
+  egress_hosts:
+    # ChatGPT through the Codex CLI
+    - auth.openai.com
+    - chatgpt.com
+    # Ollama, signed in or with a key
+    - ollama.com
+    # Gemini through Google's Antigravity CLI, and its pinned download
+    - accounts.google.com
+    - oauth2.googleapis.com
+    - www.googleapis.com
+    - cloudcode-pa.googleapis.com
+    - daily-cloudcode-pa.googleapis.com
+    - github.com
+    - release-assets.githubusercontent.com
+    # the presets for cloud connections
+    - api.openai.com
+    - api.anthropic.com
+    - generativelanguage.googleapis.com
+    - api.mistral.ai
+    - openrouter.ai
+tests:
+  - {name: The API port accepts connections, service: gateway, port: 9445, path: tcp}
+actions:
+  - id: connection
+    label: Show the connection data
+    help: Address, certificate authority and the models offered now, as JSON. The key is the secret OpsTend made.
+    service: gateway
+    command: [gateway, connection]
+  - id: sign-in-status
+    label: Show the sign-ins
+    help: Which subscriptions are signed in, with which account, and any limit reached.
+    service: gateway
+    command: [gateway, sign-in-status]
+  - id: sign-in-codex
+    label: Sign in to ChatGPT (Codex)
+    help: Shows an address and a one-time code. Open the address, sign in with your ChatGPT account and enter the code.
+    service: gateway
+    command: [gateway, sign-in, codex]
+  - id: sign-in-gemini
+    label: Sign in to Gemini
+    help: Shows an address. After signing in Google shows a code; enter it on the management page (/ui/). At your own risk.
+    service: gateway
+    command: [gateway, sign-in, gemini]
+  - id: sign-in-ollama
+    label: Sign in to Ollama
+    help: Shows an address. Open it and connect this gateway to your Ollama account.
+    service: gateway
+    command: [gateway, sign-in, ollama]
+  - id: sign-out-codex
+    label: Sign out of ChatGPT (Codex)
+    service: gateway
+    command: [gateway, sign-out, codex]
+  - id: sign-out-gemini
+    label: Sign out of Gemini
+    service: gateway
+    command: [gateway, sign-out, gemini]
+  - id: sign-out-ollama
+    label: Sign out of Ollama
+    service: gateway
+    command: [gateway, sign-out, ollama]
+update: patch
+architectures: [amd64, arm64]
+notes:
+  - The management page is at https://ADDRESS:9445/ui/ and opens with the setting "Password of the management page".
+  - Subscriptions are used with your own account under its provider's terms. The gateway serves this one application's clients on the LAN; it is not a proxy for others.
+  - Claude is offered through a cloud connection with an Anthropic API key, not through a subscription.
+  - A cloud connection to an address other than the listed providers needs its host in the egress allowlist.

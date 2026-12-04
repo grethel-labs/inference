@@ -157,12 +157,15 @@ class Supervisor:
         return 0
 
 
+OPERATIONS = ("run", "connection", "sign-in", "sign-in-code", "sign-in-status", "sign-out", "status", "health",
+              "build-tools")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gateway", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
     parser.add_argument("operation", nargs="?", default="run",
-                        choices=("run", "connection", "sign-in", "sign-in-code", "sign-in-status", "sign-out",
-                                 "status", "health", "build-tools"))  # fmt: skip
+                        choices=OPERATIONS)
     parser.add_argument("backend", nargs="?", help="sign-in, sign-in-code, sign-out: codex, gemini or ollama")
     parser.add_argument("code", nargs="?", help="sign-in-code: the code (or address) the browser showed")
     parser.add_argument("--arch", default=os.uname().machine, help="build-tools: amd64 or arm64")
