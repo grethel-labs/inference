@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from inference import certs, files, keys, manage, render, table
+from inference import certs, control, files, keys, manage, render, table
 from inference.api import Api
 from inference.config import ARCHES, BACKENDS, SHA256, Config, Engine, Invalid, parse
 from inference.render import ContainerPaths
@@ -63,6 +63,8 @@ class Settings:
     prune: bool
     go_back: bool
     start_seconds: int
+    control_port: int | None = None  # the control API (inference/control.py); off unless set
+    table: Path = table.TABLE  # the model table; another one for tests or an own list
 
 
 def _number(env: dict[str, str], name: str, default: int | None, low: int, high: int) -> int | None:
@@ -118,6 +120,9 @@ def settings(env: dict[str, str]) -> Settings:
     port = _number(env, "INFERENCE_PORT", PORT, 1024, 65535)
     start = _number(env, "INFERENCE_START_SECONDS", 1800, 30, 86400)
     models_max = _number(env, "INFERENCE_MODELS_MAX", 1, 1, 16)
+    control_port = _number(env, "INFERENCE_CONTROL_PORT", None, 1024, 65535)
+    if control_port is not None and (control_port == port or api_key is None):
+        raise Invalid("INFERENCE_CONTROL_PORT needs INFERENCE_API_KEY and a port of its own")
     assert port is not None and start is not None and models_max is not None  # noqa: S101 - defaults given
     return Settings(
         config_file=config_file,
@@ -136,6 +141,8 @@ def settings(env: dict[str, str]) -> Settings:
         prune=env.get("INFERENCE_PRUNE", "0") == "1",
         go_back=env.get("INFERENCE_GO_BACK", "1") == "1",
         start_seconds=start,
+        control_port=control_port,
+        table=Path(env.get("INFERENCE_TABLE") or table.TABLE),
     )
 
 
@@ -148,7 +155,8 @@ def engine_of(paths: ContainerPaths) -> dict[str, str]:
     return {k: str(found[k]) for k in ("name", "build", "backend", "arch", "sha256")}
 
 
-def raw_config(given: Settings, engine: dict[str, str], models: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def raw_config(given: Settings, engine: dict[str, str], models: dict[str, dict[str, Any]],
+               added: list[str] | None = None) -> dict[str, Any]:  # fmt: skip
     """The configuration, in the same form as on a host. From the mounted file if there
     is one, otherwise from the model table and the environment. The engine is always
     the image's, and `listen.allow_from` is not enforced here (the runtime decides who
@@ -174,6 +182,7 @@ def raw_config(given: Settings, engine: dict[str, str], models: dict[str, dict[s
         return raw
     if not given.models:
         raise Invalid("name the models: INFERENCE_MODELS (ids of the model table) or a configuration file")
+    wanted = [*given.models, *(m for m in added or [] if m in models and m not in given.models)]
     unknown = [m for m in given.models if m not in models]
     if unknown:
         raise Invalid(f"{unknown[0]!r} is not in the model table; it has: {', '.join(sorted(models))}")
@@ -193,14 +202,19 @@ def raw_config(given: Settings, engine: dict[str, str], models: dict[str, dict[s
         "defaults": {} if given.threads is None else {"threads": given.threads},
         "models": [
             table.model(models[name], default=(i == 0), context=given.context)
-            for i, name in enumerate(given.models)
+            for i, name in enumerate(wanted)
         ],
     }
 
 
 def load(env: dict[str, str], paths: ContainerPaths) -> tuple[Settings, Config]:
     given = settings(env)
-    return given, parse(raw_config(given, engine_of(paths), table.load()))
+    try:
+        added = json.loads((paths.etc / "added.json").read_text())
+    except (OSError, ValueError):
+        added = []
+    added = [m for m in added if isinstance(m, str)] if isinstance(added, list) else []
+    return given, parse(raw_config(given, engine_of(paths), table.load(given.table), added))
 
 
 def names_of(config: Config) -> list[str]:
@@ -381,6 +395,22 @@ class Supervisor:
         self.note(result="running", removed=removed, **wanted)
         return config
 
+    def control(self, given: Settings, config: Config) -> control.ControlServer | None:
+        """The control API for the gateway, if a port is set (inference/control.py)."""
+        if given.control_port is None or given.api_key is None:
+            return None
+
+        def changed() -> None:
+            self.wanted = "reconfigure"
+
+        gpu = config.engine.backend == "vulkan" and gpu_visible()
+        own = control.Control(self.paths, table.load(given.table), given.models, gpu, given.config_file is not None,
+                              changed)  # fmt: skip
+        store = self.tls()
+        server = control.ControlServer((given.host, given.control_port), own, given.api_key, store.cert, store.key)
+        control.start(server)
+        return server
+
     # -- process 1 ---------------------------------------------------------------
 
     def _signal(self, number: int, _frame: Any) -> None:
@@ -408,6 +438,7 @@ class Supervisor:
             return 1
         self.serving = True
         files.say(f"serving {', '.join(m.id for m in running.models)} on port {running.port}")
+        controls = self.control(given, running)
         checked = time.monotonic()
         while True:
             if self.wanted == "stop":
@@ -417,10 +448,31 @@ class Supervisor:
                 code = self.child.returncode if self.child else 1
                 files.say(f"llama-server stopped with {code}")
                 return code or 1
+            if self.wanted == "reconfigure":
+                self.wanted = None
+                try:
+                    given, wanted = load(self.env, self.paths)
+                except (Invalid, json.JSONDecodeError, UnicodeError, OSError) as exc:
+                    files.say(f"the new list of models is not valid, keeping the old one: {exc}")
+                else:
+                    self.stop()
+                    self.serving = False
+                    try:
+                        running = self.bring_up(given, wanted)
+                    except KeyboardInterrupt:
+                        self.stop()
+                        return 0
+                    except (Unhealthy, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                        files.say(f"failed: {exc}")
+                        return 1
+                    self.serving = True
+                    files.say(f"serving {', '.join(m.id for m in running.models)} on port {running.port}")
             due = time.monotonic() - checked > RENEW_CHECK_SECONDS
             if self.wanted == "reload" or due:
                 reload, self.wanted, checked = self.wanted == "reload", None, time.monotonic()
                 renewed = [] if self.paths.given.cert.exists() else certs.ensure(self.paths.tls, names_of(running))
+                if renewed and controls is not None:
+                    controls.renew(self.tls().cert, self.tls().key)
                 if reload or renewed:
                     files.say("restarting llama-server: " + (", ".join(renewed) or "keys or certificate changed"))
                     self.stop()

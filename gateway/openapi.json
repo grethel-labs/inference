@@ -1282,6 +1282,147 @@
      }
     ]
    }
+  },
+  "/admin/v1/local/models": {
+   "get": {
+    "summary": "The model table as the engine sees it: downloaded, offered, fits in memory, load state, download progress",
+    "tags": [
+     "management"
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "Download a model of the table (SHA-256 checked), then offer it; the engine restarts",
+    "tags": [
+     "management"
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "id"
+        ],
+        "properties": {
+         "id": {
+          "type": "string",
+          "description": "local:ID or ID of the model table"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/admin/v1/local/models/{id}": {
+   "delete": {
+    "summary": "Offer a downloaded model no longer and delete its files",
+    "tags": [
+     "management"
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  }
 }

@@ -386,6 +386,7 @@ class Local(GatewayCase):
         self.engine = servers.Fake(servers.Engine, store.cert, store.key)
         self.addCleanup(self.engine.close)
         self.env = {"GATEWAY_ENGINE_URL": f"https://localhost:{self.engine.port}",
+                    "GATEWAY_ENGINE_CONTROL_PORT": str(self.engine.port),
                     "GATEWAY_ENGINE_KEY": servers.Engine.KEY, "GATEWAY_BACKENDS": "codex"}
         super().setUp()
 
@@ -427,6 +428,21 @@ class Local(GatewayCase):
         self.assertEqual(self.b.admin("POST", "/models/local:missing/load")[0], 404)
         self.assertEqual(self.b.admin("POST", "/models/codex:default/load")[0], 400)
         self.assertEqual(self.b.call("POST", "/admin/v1/models/local:qwen3-0.6b/load", {}, key=KEY)[0], 401)
+
+    def test_downloads_through_the_engine(self) -> None:
+        found = self.b.admin("GET", "/local/models")[1]
+        listed = {m["id"]: m for m in found["models"]}
+        self.assertEqual(found["memory_mb"], 8192)
+        self.assertEqual((listed["local:qwen3-0.6b"]["state"], listed["local:qwen3.5-4b"]["state"]),
+                         ("loaded", "not offered"))
+        self.assertFalse(listed["local:qwen3.6-35b-a3b"]["fits"])
+        status, found = self.b.admin("POST", "/local/models", {"id": "local:qwen3.5-4b"})
+        self.assertEqual((status, found["id"], found["state"]), (200, "local:qwen3.5-4b", "downloading"))
+        self.assertIn("local:qwen3.5-4b", self.b.ids("local"))
+        self.assertEqual(self.b.admin("POST", "/local/models", {"id": "nothing"})[0], 404)
+        self.assertEqual(self.b.admin("DELETE", "/local/models/local:qwen3.5-4b")[0], 200)
+        self.assertNotIn("local:qwen3.5-4b", self.b.ids("local"))
+        self.assertEqual(self.b.call("GET", "/admin/v1/local/models", key=KEY)[0], 401)
 
     def test_the_engine_certificate_is_kept(self) -> None:
         self.b.ids()

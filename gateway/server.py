@@ -400,6 +400,20 @@ class Handler(BaseHTTPRequestHandler):
                 raise GatewayError(400, "only local models are loaded and unloaded; others need no switching",
                                    "not_local")  # fmt: skip
             found = source.switch(slug, switch.group(2) == "load")
+        elif path == "/local/models" or path.startswith("/local/models/"):
+            if g.engine is None:
+                raise GatewayError(404, "this gateway has no engine", "no_engine")
+            if (method, path) == ("GET", "/local/models"):
+                found = g.engine.table()
+            elif (method, path) == ("POST", "/local/models"):
+                wanted = str(self._body().get("id", "")).removeprefix("local:")
+                found = g.engine.control("POST", "/models", {"id": wanted})[1]
+                found["id"] = f"local:{wanted}"
+            elif method == "DELETE" and (gone := re.fullmatch(r"/local/models/(?:local:)?([a-z0-9][a-z0-9._-]{0,63})", path)):
+                found = g.engine.control("DELETE", f"/models/{gone.group(1)}")[1]
+                found["id"] = f"local:{gone.group(1)}"
+            else:
+                raise GatewayError(404, f"no such endpoint: {method} /admin/v1{path}", "not_found")
         elif (method, path) == ("POST", "/engine/trust"):
             if g.engine is None:
                 raise GatewayError(404, "this gateway has no engine", "no_engine")

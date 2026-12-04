@@ -49,6 +49,7 @@ class Settings:
     key_scope: str  # the farthest class the client's key may use
     engine_url: str  # the local engine (llama.cpp router) in the application's network, or ""
     engine_key: str
+    engine_control: int  # the engine's control API (downloads), on the same host
     names: list[str]
     port: int
     host: str
@@ -126,6 +127,7 @@ def load(env: dict[str, str] | None = None, need_key: bool = True) -> Settings:
         key_scope=scopes["GATEWAY_KEY_SCOPE"],
         engine_url=engine_url,
         engine_key=engine_key,
+        engine_control=_number(env, "GATEWAY_ENGINE_CONTROL_PORT", 9446, 1024, 65535),
         names=names,
         port=_number(env, "GATEWAY_PORT", PORT, 1024, 65535),
         host=env.get("GATEWAY_HOST", "0.0.0.0"),  # noqa: S104 - the runtime decides who can reach it

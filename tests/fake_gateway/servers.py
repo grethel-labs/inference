@@ -81,6 +81,11 @@ class Engine(Base):
             return
         if self.path == "/models":
             self.send(200, {"data": [{"id": k, "status": {"value": v}} for k, v in self.models().items()]})
+        elif self.path == "/control/v1/models":
+            offered = self.models()
+            self.send(200, {"memory_mb": 8192, "gpu": False, "fixed": False, "models": [
+                {"id": i, "offered": i in offered, "downloaded": i in offered, "fits": i != "qwen3.6-35b-a3b",
+                 "memory_mb": 1024, "size_bytes": 1000} for i in ("qwen3-0.6b", "qwen3.5-4b", "qwen3.6-35b-a3b")]})
         elif self.path == "/health":
             self.send(200, {"status": "ok"})
         else:
@@ -92,6 +97,11 @@ class Engine(Base):
         if not self.ok():
             return
         models = self.models()
+        if self.path == "/control/v1/models":
+            if body.get("id") not in ("qwen3-0.6b", "qwen3.5-4b", "qwen3.6-35b-a3b"):
+                return self.send(404, {"error": "the model table has no such model"})
+            models[body["id"]] = "unloaded"  # the real one downloads first, then restarts
+            return self.send(202, {"id": body["id"], "state": "downloading"})
         if self.path in ("/models/load", "/models/unload"):
             if body["model"] not in models:
                 return self.send(400, {"error": {"message": "model not found"}})
@@ -114,6 +124,16 @@ class Engine(Base):
             return self.send(200, {"id": "x", "object": "chat.completion", "model": body["model"],
                                    "choices": [{"index": 0, "message": message, "finish_reason": "stop"}]})
         self.send(404, {"error": {"message": "not found"}})
+
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self.record(None)
+        if not self.ok():
+            return
+        gone = self.path.removeprefix("/control/v1/models/")
+        if self.models().pop(gone, None) is None:
+            return self.send(404, {"error": f"{gone} was not added here"})
+        return self.send(200, {"id": gone, "offered": False})
 
 
 class Provider(Base):

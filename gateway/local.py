@@ -9,6 +9,10 @@ the management API after the engine's state was reset.
 
 Model ids: `local:<id of the model table>`. The router loads a model when it is asked
 for; with `INFERENCE_MODELS_MAX=1` loading one unloads the other.
+
+More models of the table are downloaded through the engine's control API (its own
+port, the same certificate and key; inference/control.py): the gateway cannot write
+the engine's volume.
 """
 
 from __future__ import annotations
@@ -40,7 +44,7 @@ class Engine(Source):
         self.port = parsed.port or 443
         self.pin = settings.state / "engine.pem"
         self.lane = Lane(4, settings.queue + 4)
-        self.table = {m["id"]: m for m in table.load().values()} if settings.engine_url else {}
+        self.known = {m["id"]: m for m in table.load().values()} if settings.engine_url else {}
         self.lock = threading.Lock()
         self._state: tuple[float, list[dict[str, Any]]] | None = None
 
@@ -80,8 +84,8 @@ class Engine(Source):
         self.request("GET", "/health", timeout=15)
         return {"trusted": True}
 
-    def connect(self, timeout: float) -> http.client.HTTPSConnection:
-        connection = http.client.HTTPSConnection(self.host, self.port, timeout=timeout, context=self._context())
+    def connect(self, timeout: float, port: int | None = None) -> http.client.HTTPSConnection:
+        connection = http.client.HTTPSConnection(self.host, port or self.port, timeout=timeout, context=self._context())
         try:
             connection.connect()
             assert connection.sock is not None
@@ -97,8 +101,9 @@ class Engine(Source):
             raise
         return connection
 
-    def open(self, method: str, path: str, body: Any = None, timeout: float = 30) -> http.client.HTTPResponse:
-        connection = self.connect(timeout)
+    def open(self, method: str, path: str, body: Any = None, timeout: float = 30,
+             port: int | None = None) -> http.client.HTTPResponse:  # fmt: skip
+        connection = self.connect(timeout, port)
         try:
             connection.request(method, path, body=json.dumps(body).encode() if body is not None else None,
                                headers={"authorization": f"Bearer {self.s.engine_key}",
@@ -120,6 +125,34 @@ class Engine(Source):
             raise GatewayError(502 if answer.status >= 500 else answer.status,
                                f"the engine answered {answer.status} to {path}: {reason}".strip(": "), "engine_error")  # fmt: skip
         return json.loads(data or b"{}")
+
+    def control(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
+        """The engine's control API: status and answer as it gave them."""
+        answer = self.open(method, "/control/v1" + path, body, timeout=30, port=self.s.engine_control)
+        with answer:
+            data = answer.read()
+        try:
+            found = json.loads(data or b"{}")
+        except ValueError:
+            found = {}
+        if answer.status >= 400:
+            reason = found.get("error") if isinstance(found, dict) else ""
+            raise GatewayError(answer.status if answer.status < 500 else 502, f"the engine: {reason or answer.status}",
+                               "engine_control")  # fmt: skip
+        self._state = None
+        return answer.status, found
+
+    def table(self) -> dict[str, Any]:
+        """The model table as the engine sees it, with each model's load state."""
+        _, found = self.control("GET", "/models")
+        try:
+            loaded = {str(e.get("id")): (e.get("status") or {}).get("value") for e in self.states(fresh=True)}
+        except GatewayError:
+            loaded = {}
+        for entry in found.get("models", []):
+            entry["id"] = f"local:{entry['id']}"
+            entry["state"] = loaded.get(entry["id"][len("local:") :], "not offered")
+        return dict(found)
 
     # -- models --------------------------------------------------------------------------
 
@@ -156,7 +189,7 @@ class Engine(Source):
         for entry in self.states():
             mid = str(entry.get("id", ""))
             state = (entry.get("status") or {}).get("value")
-            known = self.table.get(mid, {})
+            known = self.known.get(mid, {})
             size = (known["size"] + known.get("draft", {}).get("size", 0)) if known else None
             found.append(Model(f"local:{mid}", self.name, self.cls, context=known.get("context"),
                                tools=bool(known.get("tools")), loaded=state == "loaded", size=size,
