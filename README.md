@@ -108,7 +108,7 @@ name their source (`local:qwen3.5-4b`, `codex:default`).
   <img src="docs/diagrams/gateway-light.svg" alt="A client calls the gateway on port 9445 with one key; the gateway reaches the engine in the application network, the signed-in Codex, Antigravity and Ollama tools, and cloud APIs through the allowlist proxy">
 </picture>
 
-## How OpsTend uses it
+## In an OpsTend fleet
 
 OpsTend runs inference or the gateway as an application that fills its **AI model** slot
 (`provides: [ai-model]`). The catalog of OpsTend 0.47.0 carries the adapters of release 1.0.0; OpsTend
@@ -150,12 +150,40 @@ variable with the standard it follows, and what stays stable between versions.
   the table says they were measured.
 - No Windows, no macOS, no engines other than llama.cpp.
 
+## Security
+
+- Model files are untrusted input: only GGUF is accepted, every file is pinned (commit,
+  size, SHA-256) and its header is read before anything is downloaded.
+- The client's key opens only the model API, the gateway's admin password only its
+  management API and page; keys of cloud connections are encrypted at rest.
+- Every connection out of the gateway goes through the application's allowlist proxy.
+- Released images are signed. What each check finds and what it does not:
+  [SECURITY.md](SECURITY.md) and [docs/model-files.md](docs/model-files.md).
+
+## Tests
+
+| Check | What it proves |
+| --- | --- |
+| `ruff`, `mypy --strict`, `shellcheck` | lints and types |
+| `python3 -m unittest discover -s tests` | the engine, the gateway, the malware scan, the service contract and the OpsTend adapter, without network; the diagrams match their sources |
+| `scripts/ci-host.sh` on amd64 and arm64 | install on a host, upgrade, go back, renew, back up and restore, with systemd and nftables |
+| The image on amd64 and arm64, and under rootless Podman with OpsTend's options | it runs sealed, serves a client, and survives a restore and an upgrade from the released image |
+| `scripts/ci-gateway.sh` | the gateway and the engine together, behind the allowlist proxy |
+| CodeQL | code scanning |
+
+All of them run in CI on every pull request; a release runs the image checks again on
+the pushed images before they are signed.
+
 ## Diagrams
 
 PlantUML in [`docs/diagrams/`](docs/diagrams/), drawn with
 [excaliplant](https://github.com/grethel-labs/excaliplant) in the Grethel Labs light and
 dark themes. After changing a source, run `scripts/render-diagrams.sh` (Node.js 20+) and
 commit the result; `tests/test_diagrams.py` checks that the drawings match their sources.
+
+## Related
+
+[advisories](https://github.com/grethel-labs/advisories) · [OpsTend](https://github.com/grethel-labs/opstend). OpsTend installs this service through the adapter in [integration/opstend](integration/opstend).
 
 ## License
 
