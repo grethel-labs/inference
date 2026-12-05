@@ -457,8 +457,9 @@ class Supervisor:
         busy = self.signing is not None and self.signing.is_alive()
         if scanner is None or busy or time.monotonic() - self.signed < 60:
             return
+        starting = self.signed < 0
         self.signed = time.monotonic()  # looked at once a minute; the record says when it is due
-        if not scanner.due():
+        if not scanner.due(starting=starting):
             return
         if wait:
             update_signatures(scanner, self.paths, self.env)
@@ -624,7 +625,7 @@ def fetch(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     """Download the configured models and nothing else (e.g. before the first start)."""
     paths: ContainerPaths = args.paths
     scanner = scanner_of(config, paths)
-    if scanner is not None and scanner.due():
+    if scanner is not None and scanner.due(starting=True):
         update_signatures(scanner, paths, dict(os.environ))
     checks = screen.Screen(paths.models, scanner)
     got = [

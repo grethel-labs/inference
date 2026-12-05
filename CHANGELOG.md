@@ -1,9 +1,39 @@
 # Changelog
 
-Versions follow [docs/releasing.md](docs/releasing.md). While the version is `0.x`, any
-release may change the configuration, the commands or the container's interface.
+Versions follow [docs/releasing.md](docs/releasing.md). From 1.0.0 on, what
+[docs/interfaces.md](docs/interfaces.md) names stays compatible within a major version;
+a deprecation is listed under **Deprecated**, a removal (only in a major version) under
+**Removed**. Before 1.0.0, any release could change the configuration, the commands or
+the container's interface.
 
-## Unreleased
+## 1.0.0 (2026-12-05)
+
+The first stable release: the code of 0.3.0 and one fix, after 0.3.0 was tried on
+nodes run by OpsTend. From here on the interface in [docs/interfaces.md](docs/interfaces.md)
+is stable within 1.x (`tests/contract.json` pins it); nothing in it changed since 0.3.0.
+
+- **ClamAV at a start without signatures** asks the mirror again five minutes after a
+  failure instead of an hour, so a service whose way out was just widened can scan soon
+  after its restart. With signatures, and between starts, the hour stands.
+- The images are released as full releases, no longer as pre-releases.
+
+Tried on nodes run by OpsTend, with 0.3.0:
+- the engine (`opstend-adapter.yaml`) installed by OpsTend, on a CPU with a small model;
+  updated by OpsTend from 0.1.0 to 0.3.0 after a try on a copy of its data; a setting
+  changed the same way; its adapter definition updated from 0.1.0 to 0.3.0; the API
+  refusing a missing or wrong key, answering, streaming, metrics only with a key; ClamAV
+  fetching its signatures through the application's own proxy, other hosts refused;
+- the gateway without local models (`opstend-inference-gateway-remote.yaml`) installed
+  by OpsTend, answering through Codex with a real ChatGPT account (0.2.0), and updated
+  by OpsTend to 0.3.0.
+
+Not tried: the gateway with the engine installed by OpsTend, a GPU in a container, and
+Gemini, signed-in Ollama or cloud providers with real accounts.
+
+## 0.3.0 (2026-12-04)
+
+The release before 1.0.0: what 1.0.0 is to keep stable is written down and pinned. No
+setting, command, route or variable was removed or renamed.
 
 - **Optional ClamAV scan of model files**, off by default (`INFERENCE_MALWARE_SCAN=on`
   in a container, `"malware_scan": "on"` on a host, the setting `malware_scan` in the
@@ -19,6 +49,25 @@ release may change the configuration, the commands or the container's interface.
   the signatures' age and each file's result. Needs about 1.2 GB more memory while it
   scans; no limit is changed by the setting. On a host the distribution's packages and
   its clamav-freshclam service are used, and clamscan runs as the user `clamav`.
+- **Interfaces and compatibility** ([docs/interfaces.md](docs/interfaces.md)): every
+  API, command, setting, variable and adapter setting with the standard it follows, the
+  gateway's error codes, what is stable for versions 1.0.0 and later and how a
+  deprecation is announced. `tests/contract.json` pins all of it; a check fails when a
+  pinned name goes away or a new one is not added on purpose.
+- The gateway: every route of its OpenAPI document is tried in the checks without a
+  credential and with each wrong one. Error messages say what to do (busy, time limit,
+  wrong password, no engine, the page's missing header). `GATEWAY_BACKENDS` may be
+  empty, as documented: no subscription backend at all; before, an empty value was
+  refused. `GATEWAY_PORT`, `GATEWAY_HOST` and `GATEWAY_DATA` are documented.
+- The gateway shows a sign-in address only if it is `https://`; the management page
+  makes a link of nothing else.
+- Downloads stop at the pinned size: a server that sends more is cut off and the file
+  refused, before the disk fills up.
+- The engine's control API reads at most 64 KiB of a request and refuses a missing or
+  malformed length; its 401 says which key it wants.
+- CodeQL analyses the Python, the management page and the workflows on every change.
+- The OpsTend adapter manifests in the repository name the 0.2.0 images, so the checks
+  try the move from 0.2.0.
 
 ## 0.2.0 (2026-12-04)
 

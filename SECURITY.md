@@ -1,7 +1,7 @@
 # Security policy
 
-Only pre-releases (0.x) exist. Report vulnerabilities
-privately through
+Security fixes are made for the latest 1.x release, as a new patch release; versions
+0.x get none. Report vulnerabilities privately through
 [GitHub Security Advisories](https://github.com/grethel-labs/inference/security/advisories/new),
 with a redacted reproduction. Never post API keys in an issue.
 
@@ -20,7 +20,7 @@ template that shapes every prompt. This service therefore:
   own, and refuses a file whose data does not end exactly at its pinned size, whose
   tensors leave the file or overlap, or whose shipped chat template shows commands,
   addresses or trigger words;
-- **downloads into quarantine**, checks the whole file there (size, SHA-256, layout, zero
+- **downloads into quarantine**, never more than the pinned size, checks the whole file there (size, SHA-256, layout, zero
   padding), and only then lets the engine see it; any failure deletes the file and
   records the reason, shown in the management API and page;
 - **never uses the template inside a file**: the engine gets a reviewed template from
@@ -30,12 +30,16 @@ template that shapes every prompt. This service therefore:
 
 What this does **not** find: weights trained to misbehave (a backdoor in the numbers),
 a flaw in llama.cpp's own reader (fixed by updating llama.cpp), data hidden inside
-tensors. ClamAV and gguf-radar are not used; the reasons, and every check with what it
-finds, are in [docs/model-files.md](docs/model-files.md).
+tensors. ClamAV can scan each file for known malware as well (off by default); gguf-radar
+is not used. Every check with what it finds, and the reasons, are in
+[docs/model-files.md](docs/model-files.md).
 
 ## Gateway
 
 The client's key opens only the model API, the admin password only the management API
-and page; keys of cloud connections are encrypted at rest and never shown again;
-sign-ins of the subscription tools stay in the gateway's state volume.
+and page (the checks try every route with each wrong credential); keys of cloud
+connections are encrypted at rest and never shown again; sign-ins of the subscription
+tools stay in the gateway's state volume, readable by the gateway's user only; every
+connection out goes through the application's allowlist proxy. The management page
+builds its elements without HTML from data and runs under `default-src 'none'`.
 [docs/gateway.md](docs/gateway.md) has the details, including what was not tried.

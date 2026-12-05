@@ -37,7 +37,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/me":
             if signed.exists():
                 return self.send(200, {"name": "fake-user"})
-            return self.send(401, {"error": "unauthorized", "signin_url": "https://ollama.com/connect?name=fake&key=c3NoLWVkMjU1MTk"})
+            given = signed.with_name("signin-url")  # a test may give another address
+            url = given.read_text() if given.exists() else "https://ollama.com/connect?name=fake&key=c3NoLWVkMjU1MTk"
+            return self.send(401, {"error": "unauthorized", "signin_url": url})
         if self.path == "/api/signout":
             signed.unlink(missing_ok=True)
             return self.send(200, {})

@@ -187,6 +187,10 @@ class Settings(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "GATEWAY_ENGINE_KEY"):
             settings.load({**self.base, "GATEWAY_ENGINE_URL": "https://engine:9444"})
 
+    def test_no_subscription_backend_at_all(self) -> None:
+        self.assertEqual(settings.load({**self.base, "GATEWAY_BACKENDS": ""}).backends, ())
+        self.assertEqual(settings.load({**self.base, "GATEWAY_BACKENDS": " ollama "}).backends, ("ollama",))
+
     def test_only_proxy_and_locale_reach_the_tools(self) -> None:
         s = settings.load({**self.base, "HTTPS_PROXY": "http://egress:3128", "PATH": "/usr/bin", "OTHER": "x"})
         self.assertEqual(s.passed_env, {"HTTPS_PROXY": "http://egress:3128", "PATH": "/usr/bin"})
@@ -325,6 +329,45 @@ class Keys(GatewayCase):
         self.assertEqual(self.b.admin("GET", "/status")[0], 200)
         status, raw, _ = self.b.raw("GET", "/admin/v1/openapi.json", key=None)
         self.assertEqual((status, json.loads(raw)["openapi"][:2]), (200, "3."))
+
+    def test_every_route_needs_its_own_credential(self) -> None:
+        """Every operation of gateway/openapi.json: the model API takes only the client's
+        key, the management API only the admin password (or the page's session).
+        """
+        document = json.loads((ROOT / "gateway" / "openapi.json").read_text())
+        public = {("GET", "/health"), ("GET", "/admin/v1/openapi.json"), ("POST", "/admin/v1/session"),
+                  ("DELETE", "/admin/v1/session")}  # fmt: skip
+        checked = 0
+        for template, operations in document["paths"].items():
+            path = template.replace("{id}", "local%3Ax").replace("{backend}", "codex")
+            for method in (m.upper() for m in operations if m in ("get", "post", "delete")):
+                if (method, template) in public:
+                    self.assertEqual(operations[method.lower()].get("security"),
+                                     [] if template != "/admin/v1/session" or method == "POST" else [{"session": []}])
+                    continue
+                admin = template.startswith("/admin/")
+                wrong = (None, "", "x" * 40, KEY if admin else ADMIN, SECRET)
+                for key in wrong:
+                    status, found = self.b.call(method, path, {} if method == "POST" else None, key=key)
+                    code = "invalid_admin_password" if admin else "invalid_api_key"
+                    self.assertEqual((status, found["error"]["code"]), (401, code), (method, template, key))
+                if method == "GET":  # the route exists
+                    status, found = self.b.call(method, path, key=ADMIN if admin else KEY)
+                    self.assertNotEqual(found.get("error", {}).get("code"), "not_found", (method, template))
+                checked += 1
+        self.assertGreater(checked, 20)
+        for method in ("PUT", "PATCH"):
+            self.assertNotEqual(self.b.raw(method, "/admin/v1/status", key=ADMIN)[0], 200)
+
+    def test_sign_ins_and_keys_are_for_the_gateway_s_user_only(self) -> None:
+        for backend in ("codex", "gemini", "ollama"):
+            self.assertEqual(self.b.s.home(backend).stat().st_mode & 0o777, 0o700, backend)
+        for folder in (self.b.s.state, self.b.s.tools, self.b.s.tls):
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700, folder)
+        # What a tool writes into its home is not readable by others (the umask).
+        made = self.b.s.home("gemini") / "written-by-a-tool"
+        made.write_text("x")
+        self.assertEqual(made.stat().st_mode & 0o077, 0)
 
     def test_the_page_session(self) -> None:
         status, raw, headers = self.b.raw("POST", "/admin/v1/session", {"password": "wrong"}, key=None)
@@ -838,6 +881,15 @@ class OllamaBackend(GatewayCase):
         self.assertEqual(status, 200)
         self.assertTrue(found["url"].startswith("https://ollama.com/connect?"))
         self.assertEqual(self.b.chat("ollama:glm-5.4")[0], 503)
+
+    def test_only_an_https_address_is_shown(self) -> None:
+        given = self.b.s.home("ollama") / ".ollama" / "signin-url"
+        given.parent.mkdir(parents=True, exist_ok=True)
+        for url in ("javascript:alert(1)", "http://ollama.com/connect", "https://ollama.com/a b"):
+            given.write_text(url)
+            status, found = self.b.admin("POST", "/subscriptions/ollama/sign-in")
+            self.assertEqual((status, found["error"]["code"]), (502, "sign_in_failed"), url)
+            self.assertNotIn(url, json.dumps(found))
 
     def signed(self) -> None:
         path = self.b.s.home("ollama") / ".ollama" / "signed-in"

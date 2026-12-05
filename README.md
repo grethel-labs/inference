@@ -11,14 +11,16 @@ A local model API for the fleet: language models on your own hardware, behind on
 **OpenAI-compatible** API, fast, with models that are easy to switch. OpsTend's assistant
 Zorec uses it; any program that speaks the OpenAI chat API can.
 
-**Status: pre-release (0.x).** Two ways to run it:
+**Status: 1.0.** What stays stable within 1.x, and how a change is announced:
+[docs/interfaces.md](docs/interfaces.md#compatibility). Two ways to run it:
 
 - **On a host** (`bin/service`, Debian with systemd): tested on one AMD Strix Halo machine
   (Radeon 8060S, Vulkan), in a Debian 13 container. That is where the measurements below
   come from. The operations added since (upgrade, certificate authority, backup) were
   tried only in CI, on a CPU.
 - **As a container image** (`ghcr.io/grethel-labs/inference`): built and tried in CI on
-  amd64 and arm64, on a CPU with small models. **Not tried: a GPU in a container.**
+  amd64 and arm64, on a CPU with small models; installed, updated and reconfigured by
+  OpsTend on lab nodes, on a CPU. **Not tried: a GPU in a container.**
 
 Not tried at all: ROCm, CUDA, NVIDIA or Intel GPUs.
 
@@ -133,6 +135,11 @@ back, certificate renewal, backup and restore, keys, metrics.
 
 See [integration/opstend](integration/opstend/README.md): by hand to a running service,
 or as an application OpsTend installs from the adapter manifests there.
+
+## Interfaces
+
+[docs/interfaces.md](docs/interfaces.md): every API, command, setting and environment
+variable with the standard it follows, and what stays stable between versions.
 
 ## Limits
 

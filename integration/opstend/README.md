@@ -11,7 +11,11 @@ to bring them together.
   schema ([adapter.schema.json](adapter.schema.json), from OpsTend 0.36.0), and the
   image is started in CI under rootless Podman with the options OpsTend gives a
   container ([scripts/ci-podman.sh](../../scripts/ci-podman.sh)).
-- **Not tried: an installation by a running OpsTend**, and a GPU in a container.
+- Installed, updated (image and adapter definition, each tried on a copy first) and
+  reconfigured by a running OpsTend on lab nodes: the engine on a CPU with a small
+  model, and the gateway without local models with a real ChatGPT account.
+- **Not tried: the gateway with the engine installed by OpsTend**, and a GPU in a
+  container.
 
 ## 1. As an application OpsTend installs
 

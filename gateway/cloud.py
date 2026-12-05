@@ -402,7 +402,7 @@ class Connections:
         with self.lock:
             entries = self._entries()
             if cid not in {e["id"] for e in entries}:
-                raise GatewayError(404, f"no connection {cid}", "not_found")
+                raise GatewayError(404, f"no connection {cid}; GET /admin/v1/connections lists them", "not_found")
             write(self.path, json.dumps({"connections": [e for e in entries if e["id"] != cid]}, indent=1), 0o600)
             self.reload()
         return {"removed": cid}

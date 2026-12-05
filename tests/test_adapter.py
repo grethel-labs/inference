@@ -177,6 +177,13 @@ class GatewayAdapterTest(unittest.TestCase):
 
             for preset in PRESETS.values():
                 self.assertIn(preset["base_url"].split("/")[2], hosts, name)
+            # The subscriptions' sign-ins and answers, and nothing the documentation does not name.
+            for host in ("auth.openai.com", "chatgpt.com", "ollama.com", "accounts.google.com",
+                         "oauth2.googleapis.com", "cloudcode-pa.googleapis.com"):  # fmt: skip
+                self.assertIn(host, hosts, name)
+            documented = (ROOT / "docs/gateway.md").read_text()
+            for host in hosts:
+                self.assertIn(f"`{host}`", documented, f"{name}: {host} is not in docs/gateway.md")
             for pin in json.loads((ROOT / "container/gateway-tools.json").read_text()).values():
                 if pin.get("when") == "sign-in":  # downloaded at run time
                     self.assertIn("github.com", hosts)
