@@ -1,0 +1,12 @@
+@startuml
+rectangle "OpsTend" as ops {
+  rectangle "slot **ai-model**\n(AI model)" as slot
+  component "Zorec" as zorec
+}
+rectangle "a node of the fleet" as node {
+  component "inference or gateway\ncontainer from the adapter" as app
+}
+ops --> app : installs, updates (tried on a copy first),\nchanges settings, reads the connection data
+slot --> app : filled by
+zorec --> app : OpenAI API over HTTPS,\nthe generated api_key
+@enduml

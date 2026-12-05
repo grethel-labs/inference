@@ -33,6 +33,34 @@ Two ways to run the same thing, from the same code:
 | Certificate renewal | `inference-renew.timer`, daily | at start and every 12 hours |
 | Way back | `upgrade` | at start, or the orchestrator with the previous image |
 
+## In detail
+
+- **Engine:** [llama.cpp](https://github.com/ggml-org/llama.cpp)'s server in *router
+  mode*: one address, several models, each loaded when it is asked for. We write no engine.
+- **API:** `POST /v1/chat/completions` (with tool calling and streaming), `GET /v1/models`,
+  `POST /v1/embeddings`, and llama.cpp's Anthropic-compatible `/v1/messages`. The `model`
+  field picks the model. llama.cpp's own `GET /metrics?model=ID` (Prometheus format) is
+  on, behind the key.
+- **Speed:** flash attention; on a GPU a quantised KV cache (8-bit), so long windows fit; prompt
+  caching, so the next turn of a conversation reads only what is new; MTP speculative
+  decoding where the model ships a draft head; the whole model in GPU memory.
+- **Switching models:** each model is a few lines in the configuration, or an id from the
+  [model table](../models/table.json). The client names the model it wants.
+- **Sealed in:** TLS, one API key per client, and no way out for the server: on a host a
+  systemd sandbox and an nftables fence, in a container the runtime's network. Only
+  tuning options reach llama.cpp (an allowlist); its built-in agent tools, file access
+  and web UI are never turned on.
+- **Checked downloads:** engine and models from a fixed release or revision, with their
+  size and SHA-256. Anything else is deleted, not used.
+- **Checked model files:** only GGUF; the header is read by range requests before the
+  download, the whole file is checked in quarantine before the engine may read it, and
+  the engine uses reviewed chat templates, never the one inside a file. Optionally (off
+  by default) ClamAV scans each file it can read whole for known malware.
+  [docs/model-files.md](model-files.md) says what this finds and what it does not.
+- **Certificates that renew themselves:** a small certificate authority of the
+  installation signs the server certificate. Clients trust the authority, so renewal
+  does not touch them.
+
 ## Code
 
 - `inference/config.py`: the configuration, strictly parsed. The **allowlist** of

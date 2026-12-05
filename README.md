@@ -1,85 +1,58 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
-    <img src="assets/brand/logo-light.svg" alt="inference by Grethel Labs" width="300">
+    <img src="assets/brand/logo-light.svg" alt="inference by Grethel Labs" width="339">
   </picture>
 </p>
 
-# inference
+<p align="center"><b>Local language models behind one OpenAI-compatible API, on your own hardware.</b></p>
 
-A local model API for the fleet: language models on your own hardware, behind one
-**OpenAI-compatible** API, fast, with models that are easy to switch. OpsTend's assistant
-Zorec uses it; any program that speaks the OpenAI chat API can.
+inference runs [llama.cpp](https://github.com/ggml-org/llama.cpp)'s server on a machine of
+yours and puts its models behind one **OpenAI-compatible** API: TLS, one key per client,
+checked downloads, and models that are easy to switch. Beside it, the **gateway** puts
+local models, the owner's subscriptions and cloud APIs behind one port. OpsTend installs
+both as applications, and its assistant Zorec uses them.
 
-**Status: 1.0.** What stays stable within 1.x, and how a change is announced:
-[docs/interfaces.md](docs/interfaces.md#compatibility). Two ways to run it:
+**Status: 1.0.0.** What stays stable within 1.x: [docs/interfaces.md](docs/interfaces.md#compatibility).
+What was tried:
 
-- **On a host** (`bin/service`, Debian with systemd): tested on one AMD Strix Halo machine
-  (Radeon 8060S, Vulkan), in a Debian 13 container. That is where the measurements below
-  come from. The operations added since (upgrade, certificate authority, backup) were
-  tried only in CI, on a CPU.
-- **As a container image** (`ghcr.io/grethel-labs/inference`): built and tried in CI on
-  amd64 and arm64, on a CPU with small models; installed, updated and reconfigured by
-  OpsTend on lab nodes, on a CPU. **Not tried: a GPU in a container.**
+- **On a host** (`bin/service`, Debian with systemd): one AMD Strix Halo machine (Radeon
+  8060S, Vulkan), in a Debian 13 container. The operations added since (upgrade,
+  certificate authority, backup) were tried only in CI, on a CPU.
+- **As a container image** (`ghcr.io/grethel-labs/inference`): in CI on amd64 and arm64,
+  on a CPU with small models; installed, updated and reconfigured by OpsTend on nodes of
+  a fleet, on a CPU.
+- **The gateway** (`ghcr.io/grethel-labs/inference-gateway`): in CI with the engine;
+  installed and updated by OpsTend without local models, answering through Codex with a
+  real ChatGPT account.
+- **Not tried:** a GPU in a container; the gateway with the engine installed by OpsTend;
+  ROCm, CUDA, NVIDIA or Intel GPUs; Gemini, signed-in Ollama or cloud providers with real
+  accounts.
 
-Not tried at all: ROCm, CUDA, NVIDIA or Intel GPUs.
-
-Beside it, the **gateway** (`ghcr.io/grethel-labs/inference-gateway`): one API and a
-management page for local models, the owner's subscriptions (ChatGPT through Codex,
-Gemini through Google's Antigravity CLI, Ollama) and cloud APIs with a key.
-[docs/gateway.md](docs/gateway.md). Tried in CI with the engine; not tried with a real
-subscription or cloud account.
+[Architecture](docs/architecture.md) · [Container](docs/container.md) · [Gateway](docs/gateway.md) · [Model files](docs/model-files.md) · [Operations](docs/operations.md) · [Interfaces](docs/interfaces.md) · [OpsTend integration](integration/opstend/README.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ## What it is
 
-- **Engine:** [llama.cpp](https://github.com/ggml-org/llama.cpp)'s server in *router
-  mode*: one address, several models, each loaded when it is asked for. We write no engine.
-- **API:** `POST /v1/chat/completions` (with tool calling and streaming), `GET /v1/models`,
-  `POST /v1/embeddings`, and llama.cpp's Anthropic-compatible `/v1/messages`. The `model`
-  field picks the model. llama.cpp's own `GET /metrics?model=ID` (Prometheus format) is
-  on, behind the key.
-- **Speed:** flash attention; on a GPU a quantised KV cache (8-bit), so long windows fit; prompt
-  caching, so the next turn of a conversation reads only what is new; MTP speculative
-  decoding where the model ships a draft head; the whole model in GPU memory.
-- **Switching models:** each model is a few lines in the configuration, or an id from the
-  [model table](models/table.json). The client names the model it wants.
-- **Sealed in:** TLS, one API key per client, and no way out for the server: on a host a
-  systemd sandbox and an nftables fence, in a container the runtime's network. Only
-  tuning options reach llama.cpp (an allowlist); its built-in agent tools, file access
-  and web UI are never turned on.
-- **Checked downloads:** engine and models from a fixed release or revision, with their
-  size and SHA-256. Anything else is deleted, not used.
-- **Checked model files:** only GGUF; the header is read by range requests before the
-  download, the whole file is checked in quarantine before the engine may read it, and
-  the engine uses reviewed chat templates, never the one inside a file. Optionally (off
-  by default) ClamAV scans each file it can read whole for known malware.
-  [docs/model-files.md](docs/model-files.md) says what this finds and what it does not.
-- **Certificates that renew themselves:** a small certificate authority of the
-  installation signs the server certificate. Clients trust the authority, so renewal
-  does not touch them.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/engine-dark.svg">
+  <img src="docs/diagrams/engine-light.svg" alt="A client calls inference over HTTPS with its key; inference passes only allowlisted options to llama.cpp in router mode, which runs one child per loaded model on the CPU or GPU; model files are downloaded from Hugging Face at a fixed revision and checked in quarantine first">
+</picture>
 
-## Measured
+- **Engine:** llama.cpp's server in *router mode*: one address, several models, each
+  loaded when it is asked for. We write no engine.
+- **API:** `POST /v1/chat/completions` (tool calling, streaming), `GET /v1/models`,
+  `POST /v1/embeddings` and llama.cpp's Anthropic-compatible `/v1/messages`. The `model`
+  field picks the model.
+- **Sealed in:** TLS, one key per client, an allowlist of llama.cpp options, and no way
+  out for the server (on a host a systemd sandbox and an nftables fence, in a container
+  the runtime's network).
+- **Checked downloads and model files:** fixed releases and revisions with size and
+  SHA-256; only GGUF, checked whole in quarantine; reviewed chat templates; optionally
+  ClamAV ([docs/model-files.md](docs/model-files.md)).
+- **Fast:** on the Strix Halo machine, Qwen3.6-35B-A3B read 1,368 and wrote 91 tokens/s
+  and answered the next turn of a conversation in 0.9 s ([docs/measured.md](docs/measured.md)).
 
-`bin/service bench`, on the machine above, 30 November 2026 (llama.cpp b12835, Vulkan,
-host installation):
-
-| Model | Reads a prompt | Writes | Next turn (9k tokens cached) | Tool call and answer |
-| --- | --- | --- | --- | --- |
-| Qwen3.6-35B-A3B, UD-Q4_K_XL, MTP | 1,368 tokens/s | 91 tokens/s (MTP: 92 % accepted) | 0.9 s | 0.7 s, correct |
-| Gemma 4 26B-A4B, UD-Q4_K_M, MTP | 327 tokens/s | 11 tokens/s | 5.7 s | 3.0 s, correct |
-
-Gemma was fully in GPU memory and is still slow on this engine and GPU; without its
-draft head it wrote 8.6 tokens/s. Qwen is the default for that reason.
-
-The CPU image in CI, on GitHub-hosted runners with 4 CPU threads, 3 December 2026
-(llama.cpp b12359), `inference bench`, two runs:
-
-| Model | Reads a prompt | Writes | Next turn (9k tokens cached) | Tool call and answer |
-| --- | --- | --- | --- | --- |
-| Qwen3.5 4B, Q4_K_M | 36 and 53 tokens/s | 6.8 and 8.5 tokens/s | 24 and 17 s | 5.3 and 4.3 s, correct |
-
-The one run with the quantised KV cache read 25 and wrote 4.5 tokens/s, so this model's
-entry in the model table leaves that option out. Runners differ; these are not exact.
+Each point in detail: [docs/architecture.md](docs/architecture.md#in-detail).
 
 ## Run it as a container
 
@@ -96,6 +69,13 @@ The first start downloads the model (2.7 GB for `qwen3.5-4b`), checks it, makes 
 and the certificate, and starts llama.cpp. `VERSION` is a release of this repository;
 `VERSION-vulkan` is the image with the Vulkan backend. Everything else, including the
 network rules the container needs from its runtime: [docs/container.md](docs/container.md).
+
+What happens at every start:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/start-dark.svg">
+  <img src="docs/diagrams/start-light.svg" alt="The configuration is checked, missing model files are downloaded into quarantine and checked, keys and certificates are made or renewed, llama.cpp starts, and if the default model answers the configuration is remembered, otherwise the last healthy one is used again">
+</picture>
 
 ## Run it on a host
 
@@ -114,27 +94,41 @@ sudo bin/service connect --config /etc/inference.json --client opstend   # what 
 `apply` can be run again at any time; it downloads only what is missing and restarts only
 when something changed. Keys: `key --add NAME`, `key --revoke NAME`, `key --list`.
 
-### Adding a model
+Adding a model: [docs/operations.md](docs/operations.md#adding-a-model).
 
-Add an entry to `models` with the file's `url` at a fixed revision (`/resolve/<commit>/`),
-its `size` and `sha256` (Hugging Face shows both), its reviewed chat `template` (one of
-[templates/](templates/index.json); `chatml` is a generic one), and options from the
-allowlist, then run `upgrade`. The file is checked before it is used
-([docs/model-files.md](docs/model-files.md)). Two entries may share one file with different options; the example has
-Qwen with and without thinking.
+## The gateway
 
-`reasoning: off` keeps a model from thinking before it answers: agents that call tools are
-then several times faster, and short answers are not spent on thoughts.
+One OpenAI-compatible API on port 9445 and a management page for local models,
+subscriptions signed in through the official tools, and cloud APIs with a key. Model ids
+name their source (`local:qwen3.5-4b`, `codex:default`).
+[docs/gateway.md](docs/gateway.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/gateway-dark.svg">
+  <img src="docs/diagrams/gateway-light.svg" alt="A client calls the gateway on port 9445 with one key; the gateway reaches the engine in the application network, the signed-in Codex, Antigravity and Ollama tools, and cloud APIs through the allowlist proxy">
+</picture>
+
+## How OpsTend uses it
+
+OpsTend runs inference or the gateway as an application that fills its **AI model** slot
+(`provides: [ai-model]`). The catalog of OpsTend 0.47.0 carries the adapters of release 1.0.0; OpsTend
+installs the container, updates it after a try on a copy of its data, changes its
+settings, and reads address, certificate authority and models with the action **Show the
+connection data**. Zorec then calls the model with the key OpsTend generated.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/opstend-dark.svg">
+  <img src="docs/diagrams/opstend-light.svg" alt="OpsTend installs, updates and configures the inference or gateway container on a node of the fleet and reads its connection data; the container fills the ai-model slot; Zorec calls it over HTTPS with the generated api_key">
+</picture>
+
+Tried with OpsTend: the engine on a CPU with a small model, and the gateway without local
+models. Connecting a running service by hand, the manifests and what OpsTend has to
+handle: [integration/opstend](integration/opstend/README.md).
 
 ## Operating it
 
 [docs/operations.md](docs/operations.md): upgrading the engine or the models with a way
 back, certificate renewal, backup and restore, keys, metrics.
-
-## Connecting OpsTend
-
-See [integration/opstend](integration/opstend/README.md): by hand to a running service,
-or as an application OpsTend installs from the adapter manifests there.
 
 ## Interfaces
 
@@ -156,5 +150,14 @@ variable with the standard it follows, and what stays stable between versions.
   the table says they were measured.
 - No Windows, no macOS, no engines other than llama.cpp.
 
+## Diagrams
+
+PlantUML in [`docs/diagrams/`](docs/diagrams/), drawn with
+[excaliplant](https://github.com/grethel-labs/excaliplant) in the Grethel Labs light and
+dark themes. After changing a source, run `scripts/render-diagrams.sh` (Node.js 20+) and
+commit the result; `tests/test_diagrams.py` checks that the drawings match their sources.
+
+## License
+
 Apache-2.0. Models keep their own licences, named per model in the configuration and in
-the model table.
+the model table. Logo: [docs/branding.md](docs/branding.md).

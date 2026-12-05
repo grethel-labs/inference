@@ -6,6 +6,16 @@ a deprecation is listed under **Deprecated**, a removal (only in a major version
 **Removed**. Before 1.0.0, any release could change the configuration, the commands or
 the container's interface.
 
+## Unreleased
+
+- The logo is redrawn to the rule set of the Grethel Labs service marks
+  (`assets/brand/`, [docs/branding.md](docs/branding.md)). The README is shorter and
+  has diagrams drawn by excaliplant from `docs/diagrams/*.puml`;
+  `scripts/render-diagrams.sh` renders them and `tests/test_diagrams.py` checks that
+  they match their sources. The measurements moved to [docs/measured.md](docs/measured.md),
+  the full feature list to [docs/architecture.md](docs/architecture.md#in-detail) and
+  "Adding a model" to [docs/operations.md](docs/operations.md#adding-a-model).
+
 ## 1.0.0 (2026-12-05)
 
 The first stable release: the code of 0.3.0 and one fix, after 0.3.0 was tried on

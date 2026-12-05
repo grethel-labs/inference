@@ -11,6 +11,18 @@ small models, on amd64 and arm64 ([scripts/ci-host.sh](../scripts/ci-host.sh),
 `certificate --new-authority` and the move from an older self-signed certificate. On the
 GPU machine of the README only `apply`, `health`, `bench`, `key` and `connect` were used.
 
+## Adding a model
+
+Add an entry to `models` with the file's `url` at a fixed revision (`/resolve/<commit>/`),
+its `size` and `sha256` (Hugging Face shows both), its reviewed chat `template` (one of
+[templates/](../templates/index.json); `chatml` is a generic one), and options from the
+allowlist, then run `upgrade`. The file is checked before it is used
+([docs/model-files.md](model-files.md)). Two entries may share one file with different options; the example has
+Qwen with and without thinking.
+
+`reasoning: off` keeps a model from thinking before it answers: agents that call tools are
+then several times faster, and short answers are not spent on thoughts.
+
 ## Changing models and upgrading the engine
 
 Change the configuration (another engine `build` with its `sha256`, other models, other

@@ -1,0 +1,20 @@
+@startuml
+start
+:check the configuration;
+if (valid?) then (no)
+  :exit 2, nothing touched;
+  stop
+else (yes)
+endif
+:download missing model files into quarantine;
+:check size, SHA-256 and the GGUF file\n(optional: ClamAV);
+note right: a file that fails is deleted\nand the reason recorded
+:keys, authority and certificate\n(first start; renewed 60 days before the end);
+:start llama.cpp;
+if (default model answers?) then (yes)
+  :remember as last healthy configuration;
+else (no)
+  :go back to the last healthy one\n(or exit 1 with INFERENCE_GO_BACK=0);
+endif
+stop
+@enduml
