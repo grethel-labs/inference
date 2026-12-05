@@ -1,0 +1,11 @@
+@startuml
+actor "Client" as client
+component "gateway\nport 9445, management page /ui/" as gw
+component "engine\nlocal:… models" as engine
+component "Codex · Antigravity · Ollama\nofficial CLIs, signed in\ncodex:… gemini:… ollama:…" as subs
+cloud "cloud APIs with a key\nanthropic:… and others" as cloudapi
+client --> gw : OpenAI API, one key
+gw --> engine : application network\n9444 and 9446
+gw --> subs
+gw --> cloudapi : through the allowlist proxy
+@enduml

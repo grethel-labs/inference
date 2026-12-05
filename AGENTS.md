@@ -20,7 +20,7 @@
 - Host and container share their code; a change to one is a change to both. The model
   table holds only entries whose download was checked; say per entry what was run.
 - Every GitHub action is pinned by commit; no `pull_request_target`.
-- Keep `README.md`, `docs/` (architecture, container, gateway, interfaces, model files,
-  operations, releasing), `SECURITY.md`, `integration/opstend/README.md` and
+- Keep `README.md`, `docs/` (architecture, container, gateway, interfaces, measured,
+  model files, operations, releasing), `SECURITY.md`, `integration/opstend/README.md` and
   `CHANGELOG.md` in step. State what is built and
   tried; announce nothing.

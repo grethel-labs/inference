@@ -1,0 +1,13 @@
+@startuml
+actor "Client\n(OpsTend, any OpenAI client)" as client
+component "inference\nTLS from its own authority,\none key per client" as svc
+component "llama.cpp server\nrouter mode" as router
+component "one child per loaded model\nCPU or GPU (Vulkan)" as child
+database "model files\nGGUF, pinned by SHA-256" as files
+cloud "Hugging Face\nfixed revision" as hf
+client --> svc : HTTPS, Bearer key\nOpenAI chat API
+svc --> router : only allowlisted options
+router --> child : loopback
+child --> files
+hf --> files : download, checked\nin quarantine first
+@enduml
