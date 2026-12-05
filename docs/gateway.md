@@ -16,8 +16,10 @@ without the `local` class (the adapter `inference-gateway-remote.yaml`).
 **What was tried:** unit tests against stand-ins for every backend; in CI the gateway
 with the engine on amd64 and arm64 under Docker and under rootless Podman with
 OpsTend's options, behind an allowlist proxy, with a local model answering and calling a
-tool. **Not tried: any subscription or cloud provider with a real account** (CI has none),
-and the gateway installed by a running OpsTend.
+tool. On lab nodes run by OpsTend: the gateway without local models installed and
+updated by OpsTend, answering through Codex with a real ChatGPT account. **Not tried:
+Gemini, signed-in Ollama or a cloud provider with a real account**, and the gateway with
+the engine installed by OpsTend.
 
 ## Model ids
 

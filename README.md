@@ -12,7 +12,8 @@ Zorec uses it; any program that speaks the OpenAI chat API can.
   come from. The operations added since (upgrade, certificate authority, backup) were
   tried only in CI, on a CPU.
 - **As a container image** (`ghcr.io/grethel-labs/inference`): built and tried in CI on
-  amd64 and arm64, on a CPU with small models. **Not tried: a GPU in a container.**
+  amd64 and arm64, on a CPU with small models; installed, updated and reconfigured by
+  OpsTend on lab nodes, on a CPU. **Not tried: a GPU in a container.**
 
 Not tried at all: ROCm, CUDA, NVIDIA or Intel GPUs.
 
