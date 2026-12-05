@@ -1,7 +1,7 @@
 # Security policy
 
-Only pre-releases (0.x) exist. Report vulnerabilities
-privately through
+Security fixes are made for the latest 1.x release, as a new patch release; versions
+0.x get none. Report vulnerabilities privately through
 [GitHub Security Advisories](https://github.com/grethel-labs/inference/security/advisories/new),
 with a redacted reproduction. Never post API keys in an issue.
 
