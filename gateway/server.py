@@ -469,7 +469,7 @@ class Handler(BaseHTTPRequestHandler):
         elif (method, path) == ("GET", "/errors"):
             found = {"errors": ERRORS.list()}
         elif (method, path) == ("GET", "/clients"):
-            found = {"clients": g.clients.describe()}
+            found = g.clients.describe()
         elif (method, path) == ("POST", "/clients"):
             found = g.clients.add(self._body())
         elif method == "DELETE" and (gone := re.fullmatch(r"/clients/([^/]+)", path)):

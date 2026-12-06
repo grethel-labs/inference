@@ -105,10 +105,14 @@ itself; nobody types it.
 - **Names** are 1 to 63 small letters, digits or `-`, not starting with `-`; one key per
   name. Making a second key for a name answers 409 `client_exists`: switch the first off
   before (the old key cannot be shown again). At most 500 clients.
-- **The key** is `gwk_` and 43 characters of 256 random bits. The gateway keeps only its
-  SHA-256, with the name, scope and time, in `state/clients.json` (mode 0600, in the volume
-  that is backed up, so a restore keeps the keys). A file that cannot be read stops the
-  start instead of being taken for "no keys".
+- **The key** is `gwk_` and 43 characters of 256 random bits. The gateway keeps only a
+  keyed hash of it (HMAC-SHA256 under a key derived from `secret_key`, which is not in the
+  state volume), with the name, scope and time, in `state/clients.json` (mode 0600, in the
+  volume that is backed up, so a restore keeps the keys). The file alone, a backup or a
+  copied volume, cannot be used to test a guess. A changed `secret_key` makes every client
+  key stop matching, as it does for the stored keys of cloud connections: the start says
+  so, `GET /admin/v1/clients` shows an `error`, and the keys are made again. A file that
+  cannot be read stops the start instead of being taken for "no keys".
 - **Checking** hashes the presented key and compares it with the hash of every client and
   of the shared key, all of them, always, with `hmac.compare_digest`: the time does not
   show which key was near or how many there are. Every wrong key, one that never existed,
@@ -166,7 +170,8 @@ elsewhere: `default-src 'none'`, scripts and styles from itself only.
 
 Three generated secrets, all different: `api_key` (the shared client key; named clients' keys are made at run time and kept as hashes), `admin_password` (people
 and OpsTend's management calls), `secret_key` (encrypts the cloud keys: AES-256-GCM, the
-key derived with HKDF-SHA256, the connection id as associated data). A fourth,
+key derived with HKDF-SHA256, the connection id as associated data; it also keys the
+hashes of client keys). A fourth,
 `engine_key`, is shared by gateway and engine. The engine's certificate is trusted on
 first use and pinned; after the engine's state is reset, `POST /admin/v1/engine/trust`
 accepts its new one.

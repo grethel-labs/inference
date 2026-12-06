@@ -26,9 +26,9 @@ FAKES = ROOT / "tests" / "fake_gateway"
 sys.path[:0] = [str(ROOT), str(FAKES), str(ROOT / "tests")]
 
 import servers  # noqa: E402
-from gateway import cli, clients  # noqa: E402
+from gateway import cli, clients, settings  # noqa: E402
 from gateway.server import Gateway  # noqa: E402
-from test_gateway import ADMIN, KEY, Running, tls  # noqa: E402
+from test_gateway import ADMIN, KEY, SECRET, Running, tls  # noqa: E402
 
 # What OpsTend accepts as the first line of the action's output (OpsTend's `uses.TOKEN`).
 OPSTEND_TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{24,512}")
@@ -58,6 +58,10 @@ class ClientCase(unittest.TestCase):
     def models(self, key: str, query: str = "") -> int:
         return self.b.call("GET", "/v1/models" + query, key=key)[0]
 
+    def hashed(self, key: str) -> bytes:
+        """What the gateway keeps of a key: HMAC-SHA256 under a key of its own secret."""
+        return self.b.gateway.clients.digest(key.encode())
+
     def chat_with(self, key: str, model: str) -> tuple[int, dict]:
         return self.b.call("POST", "/v1/chat/completions", key=key,
                            body={"model": model, "messages": [{"role": "user", "content": "Hi"}]})
@@ -85,6 +89,7 @@ class Making(ClientCase):
         for text in (json.dumps(listed), json.dumps(self.b.admin("GET", "/status")[1]),
                      json.dumps(self.b.admin("GET", "/errors")[1])):
             self.assertNotIn(key, text)
+            self.assertNotIn(self.hashed(key).hex(), text)
             self.assertNotIn(hashlib.sha256(key.encode()).hexdigest(), text)
 
     def test_the_key_opens_the_model_api(self) -> None:
@@ -162,7 +167,7 @@ class Revoking(ClientCase):
         kept, gone = self.make("kept"), self.make("gone")
         self.b.admin("DELETE", "/clients/gone")
         again = Gateway(self.b.s)  # the same data folder, as after a restart
-        self.assertEqual(sorted(c["name"] for c in again.clients.describe()), ["kept"])
+        self.assertEqual(sorted(c["name"] for c in again.clients.describe()["clients"]), ["kept"])
         self.assertIsNotNone(again.clients.identify(kept.encode()))
         self.assertIsNone(again.clients.identify(gone.encode()))
 
@@ -216,7 +221,7 @@ class Refusing(ClientCase):
         good, other = self.make("app"), self.make("other")
         self.b.admin("DELETE", "/clients/other")
         wrong = (None, "", "gwk_", good[:-1], good + "x", good.upper(), "x" * 47, other, "Bearer " + good,
-                 hashlib.sha256(good.encode()).hexdigest(), ADMIN)
+                 self.hashed(good).hex(), hashlib.sha256(good.encode()).hexdigest(), ADMIN)
         answers = set()
         for key in wrong:
             for method, path, body in (("GET", "/v1/models", None), ("POST", "/v1/chat/completions", {})):
@@ -260,7 +265,7 @@ class Refusing(ClientCase):
 
         text = self.logged(traffic)
         errors = json.dumps(self.b.admin("GET", "/errors")[1])
-        for secret in (key, wrong, hashlib.sha256(key.encode()).hexdigest()):
+        for secret in (key, wrong, self.hashed(key).hex(), hashlib.sha256(key.encode()).hexdigest()):
             self.assertNotIn(secret, text)
             self.assertNotIn(secret, errors)
         self.assertIn("GET /v1/models 401", text)
@@ -303,7 +308,7 @@ class Comparing(ClientCase):
         real = clients.hmac.compare_digest
         with mock.patch.object(clients.hmac, "compare_digest", lambda a, b: (calls.extend([bytes(a), bytes(b)]), real(a, b))[1]):
             self.b.gateway.clients.identify(key.encode())
-        self.assertIn(hashlib.sha256(key.encode()).digest(), calls)
+        self.assertIn(self.hashed(key), calls)
         self.assertNotIn(key.encode(), calls)
         self.assertNotIn(KEY.encode(), calls)  # the shared key is compared as a hash too
 
@@ -316,7 +321,9 @@ class Keeping(ClientCase):
         text = path.read_text()
         self.assertNotIn(key, text)
         self.assertNotIn(key[4:], text)
-        self.assertIn(hashlib.sha256(key.encode()).hexdigest(), text)
+        self.assertIn(self.hashed(key).hex(), text)
+        # A keyed hash: the file with a plain SHA-256 guess does not even test a guess.
+        self.assertNotIn(hashlib.sha256(key.encode()).hexdigest(), text)
         self.assertEqual(list(json.loads(text)["clients"]), ["app"])
         self.assertEqual(sorted(p.name for p in path.parent.glob(".*.part")), [], "no half-written file stays")
 
@@ -325,6 +332,28 @@ class Keeping(ClientCase):
         again = Gateway(self.b.s)
         self.assertEqual(again.clients.identify(key.encode()).name, "app")  # type: ignore[union-attr]
         self.assertIsNone(again.clients.identify(key[:-1].encode()))
+
+    def test_the_file_alone_opens_nothing(self) -> None:
+        """Another secret, as with a copy of the volume: no key matches, and the list says why."""
+        key = self.make("app")
+        other = Gateway(settings.load({**self.b.env, "GATEWAY_SECRET_KEY": "t" * 40}))
+        self.assertIsNone(other.clients.identify(key.encode()))
+        found = other.clients.describe()
+        self.assertEqual([c["name"] for c in found["clients"]], ["app"])
+        self.assertIn("GATEWAY_SECRET_KEY", found["error"])
+        self.assertNotIn("error", self.b.gateway.clients.describe())
+        # The first change drops the keys that cannot match any more, and nothing else is lost.
+        self.assertEqual(other.clients.revoke("nobody"), {"name": "nobody", "revoked": False})
+        fresh = other.clients.add({"name": "new"})["key"]
+        self.assertEqual([c["name"] for c in other.clients.describe()["clients"]], ["new"])
+        self.assertNotIn("error", other.clients.describe())
+        self.assertEqual(other.clients.identify(fresh.encode()).name, "new")  # type: ignore[union-attr]
+
+    def test_the_shared_secret_is_not_the_key_of_the_hashes(self) -> None:
+        import hmac as _hmac
+
+        key = self.make("app")
+        self.assertNotEqual(self.hashed(key), _hmac.digest(SECRET.encode(), key.encode(), "sha256"))
 
     def test_a_file_that_cannot_be_read_is_not_taken_for_no_keys(self) -> None:
         self.make("app")

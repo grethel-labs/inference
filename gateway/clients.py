@@ -7,9 +7,13 @@ switched off when the application goes, without touching another client:
 
 * **Named.** `[a-z0-9][a-z0-9-]{0,62}`, one key per name. The name is no secret: it is in
   the list and in the log line of every request the key makes.
-* **Made here, shown once.** `gwk_` and 256 random bits. Only the SHA-256 of the key is
-  kept (`state/clients.json`, mode 0600, in the volume that is backed up): a key is
-  random and long, so its hash cannot be searched for, and the file opens nothing.
+* **Made here, shown once.** `gwk_` and 256 random bits. Only a keyed hash of the key is
+  kept (`state/clients.json`, mode 0600, in the volume that is backed up): HMAC-SHA256
+  under a key derived from `GATEWAY_SECRET_KEY`, which is not in that volume. A key is
+  random and long, so there is nothing to search for with a slow hash; and the file alone
+  (a backup, a copied volume) cannot even be used to test a guess. The price: a changed
+  `GATEWAY_SECRET_KEY` makes every client key stop matching, as it does for the stored
+  keys of cloud connections; the start says so and the list shows it.
 * **Constant time.** A presented key is hashed and the hash is compared with every stored
   hash and with the shared key's, always all of them, always with `hmac.compare_digest`:
   neither the time nor the answer says which key was near, or whether one exists.
@@ -23,7 +27,6 @@ switched off when the application goes, without touching another client:
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 import json
 import re
@@ -33,7 +36,10 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from gateway.common import CLASSES, GatewayError, within
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+from gateway.common import CLASSES, GatewayError, log, within
 from gateway.settings import Settings
 from inference.config import Invalid
 from inference.files import write
@@ -51,8 +57,13 @@ class Client:
     scope: str  # the farthest class of models the key may use
 
 
-def _digest(token: bytes) -> bytes:
-    return hashlib.sha256(token).digest()
+CHECK = b"client keys v1"  # what the pepper signs, to tell that the secret changed
+
+
+def pepper(secret: str) -> bytes:
+    """The key of the hashes: derived from the gateway's secret, never stored beside them."""
+    hkdf = HKDF(algorithm=hashes.SHA256(), length=32, salt=b"inference-gateway", info=b"client key hashes v1")
+    return hkdf.derive(secret.encode())
 
 
 class Clients:
@@ -62,16 +73,26 @@ class Clients:
         self.s = settings
         self.path = settings.state / "clients.json"
         self.lock = threading.Lock()
+        self.pepper = pepper(settings.secret_key)
+        self.check = self.digest(CHECK).hex()
         # Replaced as a whole on every change, so that a request reads a consistent list
         # without waiting for one that changes it.
-        self.entries: dict[str, dict[str, str]] = self._read()
-        self.shared = _digest(settings.api_key.encode())
+        self.entries: dict[str, dict[str, str]] = {}
+        self.stale = False  # the file was made under another GATEWAY_SECRET_KEY: no key in it matches
+        self._load()
+        self.shared = self.digest(settings.api_key.encode())
 
-    def _read(self) -> dict[str, dict[str, str]]:
+    def digest(self, token: bytes) -> bytes:
+        return hmac.digest(self.pepper, token, "sha256")
+
+    def _load(self) -> None:
         if not self.path.exists():
-            return {}
+            return
         try:
-            found = json.loads(self.path.read_text(encoding="utf-8"))["clients"]
+            document = json.loads(self.path.read_text(encoding="utf-8"))
+            found, check = document["clients"], document["check"]
+            if not isinstance(check, str):
+                raise TypeError
             if not isinstance(found, dict):
                 raise TypeError
             for name, entry in found.items():
@@ -84,17 +105,25 @@ class Clients:
             # Not taken for "no keys": the next change would overwrite what is left of the file.
             raise Invalid(f"{self.path}: the file of client keys cannot be read; restore it from the backup "
                           "or delete it (every client key is then gone)") from None
-        return {n: dict(e) for n, e in found.items()}
+        self.entries = {n: dict(e) for n, e in found.items()}
+        if not hmac.compare_digest(check.encode(), self.check.encode()):
+            self.stale = True
+            log("gateway: the client keys in clients.json were made under another GATEWAY_SECRET_KEY and no "
+                "longer match; make them again (the list shows them until then)")
 
     def _save(self, entries: dict[str, dict[str, str]]) -> None:
-        write(self.path, json.dumps({"clients": entries}, indent=1, sort_keys=True), 0o600)
-        self.entries = entries
+        write(self.path, json.dumps({"check": self.check, "clients": entries}, indent=1, sort_keys=True), 0o600)
+        self.entries, self.stale = entries, False
+
+    def _current(self) -> dict[str, dict[str, str]]:
+        """The keys that can still match: none when the secret changed (they are dropped at the next change)."""
+        return {} if self.stale else self.entries
 
     def identify(self, token: bytes) -> Client | None:
         """The client a presented key belongs to, or None. Compares against everything,
         always, in constant time: no early exit, no comparison of the key itself.
         """
-        presented = _digest(token)
+        presented = self.digest(token)
         found: Client | None = None
         for name, entry in self.entries.items():  # a snapshot: replaced, never changed
             if hmac.compare_digest(bytes.fromhex(entry["hash"]), presented):
@@ -107,9 +136,14 @@ class Clients:
         """A client's scope, never farther than the gateway's `key_scope` is now."""
         return scope if within(scope, self.s.key_scope) else self.s.key_scope
 
-    def describe(self) -> list[dict[str, str]]:
+    def describe(self) -> dict[str, Any]:
         """For the management API: names, scopes and times, never a key or a hash."""
-        return [{"name": n, "scope": e["scope"], "created": e["created"]} for n, e in sorted(self.entries.items())]
+        found: dict[str, Any] = {"clients": [{"name": n, "scope": e["scope"], "created": e["created"]}
+                                             for n, e in sorted(self.entries.items())]}  # fmt: skip
+        if self.stale:
+            found["error"] = ("these keys were made under another GATEWAY_SECRET_KEY and no longer match: "
+                              "make them again")  # fmt: skip
+        return found
 
     def add(self, given: dict[str, Any]) -> dict[str, Any]:
         name = given.get("name")
@@ -122,15 +156,16 @@ class Clients:
             raise GatewayError(400, f"scope: a client key goes no farther than GATEWAY_KEY_SCOPE ({self.s.key_scope})",
                                "invalid_scope")  # fmt: skip
         key = PREFIX + secrets.token_urlsafe(32)
-        entry = {"hash": _digest(key.encode()).hex(), "scope": scope,
+        entry = {"hash": self.digest(key.encode()).hex(), "scope": scope,
                  "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}  # fmt: skip
         with self.lock:
-            if name in self.entries:
+            held = self._current()
+            if name in held:
                 raise GatewayError(409, f"there is already a client key named {name}; revoke it to make another",
                                    "client_exists")  # fmt: skip
-            if len(self.entries) >= MAX:
+            if len(held) >= MAX:
                 raise GatewayError(400, f"there are {MAX} client keys; revoke some first", "too_many_clients")
-            self._save({**self.entries, name: entry})
+            self._save({**held, name: entry})
         return {"name": name, "scope": scope, "created": entry["created"], "key": key}
 
     def revoke(self, name: str) -> dict[str, Any]:
@@ -138,8 +173,9 @@ class Clients:
         if not NAME.fullmatch(name):
             raise GatewayError(400, "name: 1 to 63 small letters, digits or '-', not starting with '-'", "invalid_name")
         with self.lock:
-            if name not in self.entries:
+            held = self._current()
+            if name not in held:
                 return {"name": name, "revoked": False}
-            self._save({n: e for n, e in self.entries.items() if n != name})
+            self._save({n: e for n, e in held.items() if n != name})
         return {"name": name, "revoked": True}
 

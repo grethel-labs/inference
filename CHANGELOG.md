@@ -9,8 +9,8 @@ the container's interface.
 ## Unreleased
 
 - **Client keys for the gateway.** Besides the shared key (`api_key`), every client can have
-  a key of its own: named, made by the gateway and shown once, kept only as a hash
-  (`state/clients.json`), compared in constant time, switched off by the next request
+  a key of its own: named, made by the gateway and shown once, kept only as a keyed hash
+  (`state/clients.json`, HMAC-SHA256 under a key derived from `secret_key`), compared in constant time, switched off by the next request
   with no restart, and good for the model API only, up to its scope (never farther
   than `key_scope`). New: `GET`/`POST /admin/v1/clients`, `DELETE /admin/v1/clients/{name}`,
   the commands `gateway client-key-add NAME [--scope S]`, `client-key-revoke NAME` and
