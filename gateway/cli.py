@@ -186,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="client-key-add: the farthest class of models the key may use (default: GATEWAY_KEY_SCOPE)")
     parser.add_argument("--arch", default=os.uname().machine, help="build-tools: amd64 or arm64")
     parser.add_argument("--opt", default="/opt/gateway", help="build-tools: where the tools go")
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)  # also `client-key-add --scope S NAME`: older Pythons need this
     result: dict[str, Any] = {}
     code = 0
     try:
