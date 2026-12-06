@@ -459,9 +459,8 @@ class Scopes(ClientCase):
         self.assertEqual(self.b.admin("GET", "/clients")[1]["clients"][0]["scope"], "subscription")
 
 
-class Commands(ClientCase):
-    """`gateway client-key-add NAME`, `client-key-revoke NAME`, `client-keys`: the actions
-    of the OpsTend adapters, run beside the server with the admin password."""
+class CommandCase(ClientCase):
+    """The commands run beside the server with the admin password, as the actions do."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -475,6 +474,11 @@ class Commands(ClientCase):
         with redirect_stdout(out), redirect_stderr(err):
             code = cli.main(list(argv))
         return code, out.getvalue(), err.getvalue()
+
+
+class Commands(CommandCase):
+    """`gateway client-key-add NAME`, `client-key-revoke NAME`, `client-keys`: the actions
+    of the OpsTend adapters."""
 
     def test_add_prints_the_key_on_the_first_line_and_nothing_else(self) -> None:
         code, out, err = self.run_cli("client-key-add", "billing-1")
@@ -516,6 +520,54 @@ class Commands(ClientCase):
         self.assertEqual(self.b.admin("GET", "/clients")[1]["clients"][0]["scope"], "local")
         self.assertEqual(self.run_cli("client-key-add", "x", "--scope", "everywhere")[0], 2)
 
+    def test_the_scope_may_come_before_the_name_with_or_without_the_separator(self) -> None:
+        """How OpsTend builds the command: the action's command, `--scope S`, the name last."""
+        for n, (argv, scope) in enumerate((
+            (("--scope", "local", "app"), "local"),
+            (("--scope", "local", "--", "app"), "local"),
+            (("--scope=subscription", "--", "app"), "subscription"),
+            (("app", "--scope", "local"), "local"),
+            (("--", "app"), "cloud"),  # no --scope: the gateway's key_scope, as before
+            (("app",), "cloud"),
+        )):
+            name = f"app{n}"
+            argv = tuple(name if a == "app" else a for a in argv)
+            code, out, err = self.run_cli("client-key-add", *argv)
+            self.assertEqual(code, 0, (argv, err))
+            self.assertEqual(out.count("\n"), 1, argv)
+            self.assertTrue(OPSTEND_TOKEN.fullmatch(out.splitlines()[0]), argv)
+            made = {c["name"]: c["scope"] for c in self.b.admin("GET", "/clients")[1]["clients"]}
+            self.assertEqual(made[name], scope, argv)
+
+    def test_a_scope_that_is_none_of_the_three_is_refused_and_nothing_is_made(self) -> None:
+        for value in ("everywhere", "", "LOCAL", "Local", "local,cloud", "cloud ", " local", "all", "0"):
+            code, out, err = self.run_cli("client-key-add", "--scope", value, "app")
+            self.assertEqual(code, 2, repr(value))
+            self.assertEqual(json.loads(out)["result"], "invalid_config", repr(value))
+            self.assertNotRegex(out.splitlines()[0], OPSTEND_TOKEN)
+        code, out, _ = self.run_cli("client-key-revoke", "--scope", "local", "app")  # only the adding has a scope
+        self.assertEqual((code, json.loads(out)["result"]), (2, "invalid_config"))
+        self.assertEqual(self.b.admin("GET", "/clients")[1], {"clients": []})
+
+    def test_a_key_kept_to_this_machine_is_refused_a_cloud_model(self) -> None:
+        store = tls(Path(self.tmp.name) / "provider")
+        provider = servers.Fake(servers.Provider, store.cert, store.key)
+        self.addCleanup(provider.close)
+        status, found = self.b.admin("POST", "/connections", {
+            "id": "anthropic", "kind": "anthropic", "base_url": f"https://127.0.0.1:{provider.port}",
+            "api_key": servers.PROVIDER_KEY, "ca_pem": store.ca.read_text()})
+        self.assertEqual(status, 200, found)
+        local = self.run_cli("client-key-add", "--scope", "local", "small")[1].strip()
+        wide = self.run_cli("client-key-add", "--scope", "cloud", "wide")[1].strip()
+        status, found = self.chat_with(local, "anthropic:claude-test-1")
+        self.assertEqual((status, found["error"]["code"]), (403, "model_not_allowed"))
+        self.assertEqual(self.chat_with(local, "codex:default")[1]["error"]["code"], "model_not_allowed")
+        self.assertEqual(self.chat_with(local, "local:qwen3-0.6b")[0], 200)
+        self.assertEqual(self.chat_with(wide, "anthropic:claude-test-1")[0], 200)
+        asked = [r for r in provider.seen if r["path"].startswith("/v1/messages")]
+        self.assertEqual(len(asked), 1, "the refused request never went upstream")
+        self.assertEqual(self.b.call("GET", "/v1/models?scope=cloud", key=local)[1]["scope"], "local")
+
     def test_a_failure_prints_no_key_line(self) -> None:
         self.run_cli("client-key-add", "one")
         code, out, err = self.run_cli("client-key-add", "one")  # taken
@@ -543,6 +595,27 @@ class Commands(ClientCase):
             for secret in (KEY, ADMIN, "w" * 40):
                 self.assertNotIn(secret, text)
         self.assertEqual(self.b.admin("GET", "/clients")[1], {"clients": []})
+
+
+class LimitedCommands(CommandCase):
+    """A gateway that keeps every key to this machine (GATEWAY_KEY_SCOPE=local)."""
+
+    env = {"GATEWAY_KEY_SCOPE": "local"}
+
+    def test_no_key_goes_above_the_gateway_s_limit(self) -> None:
+        for value in ("subscription", "cloud"):
+            code, out, err = self.run_cli("client-key-add", "--scope", value, "greedy")
+            self.assertEqual(code, 1, value)
+            self.assertFalse(OPSTEND_TOKEN.fullmatch(out.splitlines()[0]), "no key line")
+            found = json.loads(out)
+            self.assertEqual(found["result"], "failed")
+            self.assertIn("GATEWAY_KEY_SCOPE", found["error"])
+        self.assertEqual(self.b.admin("GET", "/clients")[1], {"clients": []})
+        code, out, _ = self.run_cli("client-key-add", "--scope", "local", "fine")
+        self.assertEqual(code, 0)
+        code, out, _ = self.run_cli("client-key-add", "plain")  # the default is the limit
+        self.assertEqual(code, 0)
+        self.assertEqual({c["scope"] for c in self.b.admin("GET", "/clients")[1]["clients"]}, {"local"})
 
 
 class Documented(unittest.TestCase):

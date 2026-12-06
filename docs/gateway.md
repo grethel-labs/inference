@@ -98,7 +98,7 @@ itself; nobody types it.
 
 | What | How |
 | --- | --- |
-| Make a key | `gateway client-key-add NAME [--scope local\|subscription\|cloud]`, in the container (`podman exec`) or as the adapter's action **Make a key for a client**. It prints the key, alone, on the first line, and never again. `POST /admin/v1/clients` `{"name", "scope"?}` answers the same with `key`. |
+| Make a key | `gateway client-key-add [--scope local\|subscription\|cloud] [--] NAME`, in the container (`podman exec`) or as the adapter's action **Make a key for a client**. It prints the key, alone, on the first line, and never again. `POST /admin/v1/clients` `{"name", "scope"?}` answers the same with `key`. |
 | List | `gateway client-keys` or `GET /admin/v1/clients`: `name`, `scope`, `created`; never a key or a hash |
 | Switch off | `gateway client-key-revoke NAME` (the action **Switch off a client's key**) or `DELETE /admin/v1/clients/NAME`. The key is refused from the next request on; no other key is touched. A name without a key is no error: it answers `"revoked": false`. |
 
@@ -125,8 +125,11 @@ itself; nobody types it.
   `subscription` or `cloud`: the owner's plans are used for this application's clients,
   as before with the shared key, and a client only ever gets an answer, never a sign-in,
   a token or a provider key. `--scope local` keeps one client to this machine's models.
-  Without `--scope` a key gets `GATEWAY_KEY_SCOPE`, and that setting stays the limit for
-  every key, also for keys made earlier.
+  The scope is one of exactly `local`, `subscription`, `cloud` (anything else exits 2 and
+  makes no key); one above `GATEWAY_KEY_SCOPE` is refused (exit 1, no key). Without
+  `--scope` a key gets `GATEWAY_KEY_SCOPE`: choosing a narrower default for an
+  application is the caller's job (OpsTend passes `--scope`). That setting stays the limit
+  for every key, also for keys made earlier.
 - **Logs.** The log line of a request says the client's name (`client=NAME`), never a key;
   no error text, answer, status, list or the page's error list holds a key or a hash.
 - **Not built:** limits of rate or budget per client (the gateway has none today, only the

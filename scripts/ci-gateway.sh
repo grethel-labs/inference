@@ -199,6 +199,17 @@ if phase == "use":
         status, found = call(method, path, key, {} if method == "POST" else None)
         assert status == 401 and found["error"]["code"] == "invalid_admin_password", (method, path, status, found)
     print("ok   the client key answers on the model API and opens nothing of the management API")
+elif phase == "scope":  # key: the key made with --scope local; sys.argv[5]: the one made with --scope cloud
+    wide = sys.argv[5]
+    status, found = call("GET", "/v1/models?scope=cloud", key)
+    assert status == 200 and found["scope"] == "local", (status, found)
+    assert call("POST", "/v1/chat/completions", key, chat)[0] == 200, "a local model is refused to a local key"
+    for other in ("cloudci:claude-ci", "codex:default"):
+        status, found = call("POST", "/v1/chat/completions", key, {**chat, "model": other})
+        assert status == 403 and found["error"]["code"] == "model_not_allowed", (other, status, found)
+    status, found = call("POST", "/v1/chat/completions", wide, {**chat, "model": "cloudci:claude-ci"})
+    assert found.get("error", {}).get("code") != "model_not_allowed", (status, found)  # the provider's own answer, not ours
+    print("ok   a key made with --scope local is refused a cloud and a subscription model; the cloud key is not")
 else:
     status, found = call("GET", "/v1/models", key)
     assert status == 401 and found["error"]["code"] == "invalid_api_key", (status, found)
@@ -217,6 +228,38 @@ client /w/clients.py use "$APP_KEY" "$ADMIN" "$MODEL" || fail "the client key ch
 "$RUNTIME" exec $P-gateway gateway client-key-revoke ci-app | grep -q '"revoked": false' || fail "revoking twice is an error"
 client /w/clients.py revoked "$APP_KEY" "$ADMIN" "$MODEL" "$KEY" || fail "the switched-off key is still accepted"
 "$RUNTIME" logs $P-gateway 2>&1 | grep -q -- "$APP_KEY" && fail "the client key is in the gateway's log"
+# The scope, as OpsTend passes it: before the name, the name last, `--` allowed.
+for bad in everywhere "" LOCAL "local,cloud"; do
+  "$RUNTIME" exec $P-gateway gateway client-key-add --scope "$bad" ci-bad > "$WORK/bad.txt" 2>/dev/null && fail "client-key-add took --scope '$bad'"
+  grep -q '^gwk_' "$WORK/bad.txt" && fail "a key was printed for --scope '$bad'"
+done
+"$RUNTIME" exec $P-gateway gateway client-keys | grep -q '"name": "ci-bad"' && fail "a key was made for a refused scope"
+"$RUNTIME" exec $P-gateway gateway client-key-add --scope local -- ci-local > "$WORK/local-key.txt" || fail "client-key-add --scope local"
+"$RUNTIME" exec $P-gateway gateway client-key-add --scope cloud ci-cloud > "$WORK/cloud-key.txt" || fail "client-key-add --scope cloud"
+for f in local-key cloud-key; do
+  [ "$(wc -l < "$WORK/$f.txt")" = 1 ] || fail "$f: more than the key on the output"
+  case "$(head -n 1 "$WORK/$f.txt")" in gwk_?*) ;; *) fail "$f: the first line is not a key" ;; esac
+done
+LOCAL_KEY=$(head -n 1 "$WORK/local-key.txt"); CLOUD_KEY=$(head -n 1 "$WORK/cloud-key.txt")
+"$RUNTIME" exec $P-gateway python3 -c '
+import json, ssl, sys, urllib.request
+context = ssl.create_default_context(cafile="/data/state/tls/ca.crt"); context.check_hostname = False
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+request = urllib.request.Request("https://127.0.0.1:9445/admin/v1/connections", method="POST",
+    data=json.dumps({"id": "cloudci", "preset": "anthropic", "api_key": "sk-ci-not-a-real-key-0000", "models": ["claude-ci"]}).encode(),
+    headers={"authorization": "Bearer " + sys.argv[1], "content-type": "application/json"})
+print("ok   a cloud connection with a key that is not real:", opener.open(request, timeout=30).status)' "$ADMIN" || fail "the cloud connection could not be added"
+client /w/clients.py scope "$LOCAL_KEY" "$ADMIN" "$MODEL" "$CLOUD_KEY" || fail "the scope checks"
+"$RUNTIME" exec $P-gateway python3 -c '
+import ssl, sys, urllib.request
+context = ssl.create_default_context(cafile="/data/state/tls/ca.crt"); context.check_hostname = False
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+request = urllib.request.Request("https://127.0.0.1:9445/admin/v1/connections/cloudci", method="DELETE",
+    headers={"authorization": "Bearer " + sys.argv[1]})
+print("ok   the cloud connection is removed again:", opener.open(request, timeout=30).status)' "$ADMIN" || fail "the cloud connection could not be removed"
+"$RUNTIME" exec $P-gateway gateway client-key-revoke ci-local > /dev/null || fail "revoke ci-local"
+"$RUNTIME" exec $P-gateway gateway client-key-revoke ci-cloud > /dev/null || fail "revoke ci-cloud"
+"$RUNTIME" logs $P-gateway 2>&1 | grep -q -e "$LOCAL_KEY" -e "$CLOUD_KEY" && fail "a client key is in the gateway's log"
 echo "ok"
 
 step "model files are checked: a pickle is refused, a GGUF file of Hugging Face is pinned, checked and offered"

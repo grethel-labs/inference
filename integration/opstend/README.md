@@ -119,7 +119,7 @@ the client's name as the last argument:
 
 | Action | Command | Output |
 | --- | --- | --- |
-| `client-key-add` | `gateway client-key-add NAME` | the key, alone, on the first line (`gwk_` and 43 characters); on a failure a JSON object with `error` and exit code 1 (2 for a name that is not 1 to 63 small letters, digits or `-`) |
+| `client-key-add` | `gateway client-key-add [--scope S] [--] NAME`; `S` is `local`, `subscription` or `cloud` (default: the setting `key_scope`), refused above it | the key, alone, on the first line (`gwk_` and 43 characters); on a failure a JSON object with `error` and exit code 1 (2 for a name that is not 1 to 63 small letters, digits or `-`) |
 | `client-key-revoke` | `gateway client-key-revoke NAME` | `{"name", "revoked"}`, exit code 0 also for a name without a key |
 
 The key opens the model API only (`/v1/models`, `/v1/chat/completions`), up to the class

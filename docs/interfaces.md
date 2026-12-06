@@ -133,8 +133,9 @@ done, 1 failed (also unhealthy, or an upgrade that went back), 2 invalid configu
   `status`, `health`, `bench`, `models`, `key`, `connect`, `certificate`, `backup`,
   `restore`, `prune`, with the same options.
 - **`gateway OPERATION`** (gateway image): `run` (the default), `connection`,
-  `client-key-add NAME [--scope S]` (prints the key alone on its first line, not a JSON
-  object), `client-key-revoke NAME`, `client-keys`,
+  `client-key-add [--scope S] NAME` (prints the key alone on its first line, not a JSON
+  object; `S` is `local`, `subscription` or `cloud`, never farther than `GATEWAY_KEY_SCOPE`; the
+  options may come before the name, and `--` ends them), `client-key-revoke NAME`, `client-keys`,
   `sign-in BACKEND`, `sign-in-code gemini CODE`, `sign-in-status`, `sign-out BACKEND`,
   `status`, `health`. `BACKEND` is `codex`, `gemini` or `ollama`.
 

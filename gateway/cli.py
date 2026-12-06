@@ -9,7 +9,7 @@ sign-in B        start signing in subscription backend B (codex, gemini, ollama)
 sign-in-code gemini CODE   finish Google's sign-in with the code the browser showed
 sign-in-status   per subscription backend: signed in or not, and the account
 sign-out B       sign backend B out; its stored sign-in is deleted
-client-key-add NAME [--scope S]
+client-key-add [--scope S] NAME
                  make a key of its own for the client NAME (small letters, digits, '-')
                  and print it, alone, on the first line; it is not shown again. The
                  server keeps only its hash

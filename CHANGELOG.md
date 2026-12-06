@@ -13,7 +13,7 @@ the container's interface.
   (`state/clients.json`, PBKDF2-HMAC-SHA256 with a salt derived from `secret_key`), compared in constant time, switched off by the next request
   with no restart, and good for the model API only, up to its scope (never farther
   than `key_scope`). New: `GET`/`POST /admin/v1/clients`, `DELETE /admin/v1/clients/{name}`,
-  the commands `gateway client-key-add NAME [--scope S]`, `client-key-revoke NAME` and
+  the commands `gateway client-key-add [--scope S] NAME`, `client-key-revoke NAME` and
   `client-keys`, and the adapter actions `client-key-add` and `client-key-revoke` in the
   three gateway manifests, which OpsTend runs to give an application that `uses` the
   AI model service a key of its own ([docs/gateway.md](docs/gateway.md#client-keys)). New
