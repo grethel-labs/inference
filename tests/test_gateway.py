@@ -339,7 +339,7 @@ class Keys(GatewayCase):
                   ("DELETE", "/admin/v1/session")}  # fmt: skip
         checked = 0
         for template, operations in document["paths"].items():
-            path = template.replace("{id}", "local%3Ax").replace("{backend}", "codex")
+            path = template.replace("{id}", "local%3Ax").replace("{backend}", "codex").replace("{name}", "app")
             for method in (m.upper() for m in operations if m in ("get", "post", "delete")):
                 if (method, template) in public:
                     self.assertEqual(operations[method.lower()].get("security"),

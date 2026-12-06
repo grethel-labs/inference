@@ -61,9 +61,10 @@ and `visible` (false: not listed, not chosen, refused by id).
 **OpsTend uses explicit ids** (it picks models itself with the data below). **Other
 clients** may use aliases or explicit ids.
 
-## The model API (the client's key)
+## The model API (a client's key)
 
-`Authorization: Bearer API_KEY` (the setting `api_key`).
+`Authorization: Bearer API_KEY`: the shared key (the setting `api_key`), or the key of a
+named client ([below](#client-keys)).
 
 - `GET /v1/models?scope=local|subscription|cloud`: the models and aliases of the scope.
   Scopes are cumulative: `subscription` lists local and subscription models, `cloud`
@@ -83,13 +84,61 @@ clients** may use aliases or explicit ids.
 - Errors are OpenAI's error object with a stable `code`; the codes and their statuses
   are listed in [interfaces.md](interfaces.md#gateway).
 
-The setting `key_scope` (default `cloud`) is the farthest class the key reaches: a list
-asked for farther is cut there, and a chat with a farther model answers 403.
+The setting `key_scope` (default `cloud`) is the farthest class a client's key reaches: a
+list asked for farther is cut there, and a chat with a farther model answers 403. A
+client key may be limited further ([below](#client-keys)), never farther.
+
+## Client keys
+
+The shared key (`api_key`) is OpsTend's own. Every other client can have a key of its own:
+named, made by the gateway, shown once, switched off without a restart. OpsTend does this
+for an application whose adapter says `uses: [{slot: ai-model}]`: it runs the actions
+`client-key-add` and `client-key-revoke` of this gateway's adapter and seals the key
+itself; nobody types it.
+
+| What | How |
+| --- | --- |
+| Make a key | `gateway client-key-add NAME [--scope local\|subscription\|cloud]`, in the container (`podman exec`) or as the adapter's action **Make a key for a client**. It prints the key, alone, on the first line, and never again. `POST /admin/v1/clients` `{"name", "scope"?}` answers the same with `key`. |
+| List | `gateway client-keys` or `GET /admin/v1/clients`: `name`, `scope`, `created`; never a key or a hash |
+| Switch off | `gateway client-key-revoke NAME` (the action **Switch off a client's key**) or `DELETE /admin/v1/clients/NAME`. The key is refused from the next request on; no other key is touched. A name without a key is no error: it answers `"revoked": false`. |
+
+- **Names** are 1 to 63 small letters, digits or `-`, not starting with `-`; one key per
+  name. Making a second key for a name answers 409 `client_exists`: switch the first off
+  before (the old key cannot be shown again). At most 500 clients.
+- **The key** is `gwk_` and 43 characters of 256 random bits. The gateway keeps only its
+  SHA-256, with the name, scope and time, in `state/clients.json` (mode 0600, in the volume
+  that is backed up, so a restore keeps the keys). A file that cannot be read stops the
+  start instead of being taken for "no keys".
+- **Checking** hashes the presented key and compares it with the hash of every client and
+  of the shared key, all of them, always, with `hmac.compare_digest`: the time does not
+  show which key was near or how many there are. Every wrong key, one that never existed,
+  one that was switched off or one that is only close, gets the same 401 `invalid_api_key`,
+  with the same words.
+- **Rights.** A client key opens `GET /v1/models` and `POST /v1/chat/completions` and nothing
+  else: not the management API, not the page, not another client's data, not the
+  providers, connections or sign-ins. It can use the models its scope reaches, which are
+  also the subscriptions signed in (ChatGPT through Codex, and so on) when the scope is
+  `subscription` or `cloud`: the owner's plans are used for this application's clients,
+  as before with the shared key, and a client only ever gets an answer, never a sign-in,
+  a token or a provider key. `--scope local` keeps one client to this machine's models.
+  Without `--scope` a key gets `GATEWAY_KEY_SCOPE`, and that setting stays the limit for
+  every key, also for keys made earlier.
+- **Logs.** The log line of a request says the client's name (`client=NAME`), never a key;
+  no error text, answer, status, list or the page's error list holds a key or a hash.
+- **Not built:** limits of rate or budget per client (the gateway has none today, only the
+  queue and time limit per backend, shared by all clients), keys that expire, and a place
+  for keys on the management page; use the commands or the API.
+
+**What was tried:** the checks in `tests/test_client_keys.py` against the real server on
+loopback with stand-ins for every backend (making, using, switching off at once, two
+clients, wrong and revoked keys, every management route with a client key, constant-time
+comparison, the file, the log and the commands). **Not tried** with a running OpsTend or
+on a lab node.
 
 ## The management API (the admin password)
 
 `Authorization: Bearer ADMIN_PASSWORD` (the setting `admin_password`), or the page's
-session. The client's key opens nothing here, and the admin password nothing under
+session. A client's key opens nothing here, and the admin password nothing under
 `/v1/`. Everything is in [gateway/openapi.json](../gateway/openapi.json), served at
 `/admin/v1/openapi.json`:
 
@@ -106,6 +155,7 @@ session. The client's key opens nothing here, and the admin password nothing und
 | `GET /admin/v1/local/templates` | the reviewed chat templates |
 | `GET /admin/v1/subscriptions`, `POST …/{backend}/sign-in`, `/code`, `/sign-out` | signed in, account, errors, limit reached; signing in and out |
 | `GET`, `POST /admin/v1/connections`, `GET …/presets`, `DELETE …/{id}` | cloud connections; keys go in and never come out |
+| `GET`, `POST /admin/v1/clients`, `DELETE …/{name}` | keys of named clients ([Client keys](#client-keys)); the key is in the answer to `POST` only |
 
 The page at `/ui/` signs in with the same password (a cookie `Secure; HttpOnly;
 SameSite=Strict`, 12 hours; changes need the header `X-Gateway-UI`, which a form of
@@ -114,7 +164,7 @@ elsewhere: `default-src 'none'`, scripts and styles from itself only.
 
 ## Secrets
 
-Three generated secrets, all different: `api_key` (clients), `admin_password` (people
+Three generated secrets, all different: `api_key` (the shared client key; named clients' keys are made at run time and kept as hashes), `admin_password` (people
 and OpsTend's management calls), `secret_key` (encrypts the cloud keys: AES-256-GCM, the
 key derived with HKDF-SHA256, the connection id as associated data). A fourth,
 `engine_key`, is shared by gateway and engine. The engine's certificate is trusted on

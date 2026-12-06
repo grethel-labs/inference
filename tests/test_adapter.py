@@ -171,6 +171,13 @@ class GatewayAdapterTest(unittest.TestCase):
                 if len(action["command"]) > 2:
                     self.assertIn(action["command"][2], gateway_settings.BACKENDS)
             self.assertIn("connection", {a["id"] for a in adapter["actions"]})
+            # What OpsTend's adapter field `uses` needs of a service: two actions that take the
+            # client's name as their last argument (OpsTend appends it), docs/gateway.md.
+            actions = {a["id"]: a for a in adapter["actions"]}
+            for action, command in (("client-key-add", "client-key-add"), ("client-key-revoke", "client-key-revoke")):
+                self.assertEqual((actions[action]["service"], actions[action]["command"]), ("gateway", ["gateway", command]),
+                                 f"{name}: {action}")  # fmt: skip
+                self.assertTrue(actions[action]["help"])
             hosts = adapter["network"]["egress_hosts"]
             self.assertEqual(adapter["network"]["egress"], "allowlist")
             from gateway.cloud import PRESETS

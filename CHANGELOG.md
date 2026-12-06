@@ -8,6 +8,19 @@ the container's interface.
 
 ## Unreleased
 
+- **Client keys for the gateway.** Besides the shared key (`api_key`), every client can have
+  a key of its own: named, made by the gateway and shown once, kept only as a hash
+  (`state/clients.json`), compared in constant time, switched off by the next request
+  with no restart, and good for the model API only, up to its scope (never farther
+  than `key_scope`). New: `GET`/`POST /admin/v1/clients`, `DELETE /admin/v1/clients/{name}`,
+  the commands `gateway client-key-add NAME [--scope S]`, `client-key-revoke NAME` and
+  `client-keys`, and the adapter actions `client-key-add` and `client-key-revoke` in the
+  three gateway manifests, which OpsTend runs to give an application that `uses` the
+  AI model service a key of its own ([docs/gateway.md](docs/gateway.md#client-keys)). New
+  error codes `client_exists`, `invalid_name`, `too_many_clients`. Nothing existing
+  changes; the shared key works as before. Tried with stand-ins in
+  `tests/test_client_keys.py`, not with a running OpsTend or on a lab node. Not built:
+  limits of rate or budget per client.
 - The logo is redrawn to the rule set of the Grethel Labs service marks
   (`assets/brand/`, [docs/branding.md](docs/branding.md)). The README is shorter and
   has diagrams drawn by excaliplant from `docs/diagrams/*.puml`;

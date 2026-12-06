@@ -3,7 +3,7 @@
  "info": {
   "title": "inference gateway",
   "version": "1",
-  "description": "One OpenAI-compatible API for local models (the engine), subscription CLIs (Codex, Gemini through Google's Antigravity CLI, signed-in Ollama) and cloud APIs with a key. Model ids are SOURCE:MODEL; aliases are SCOPE:TIER and SOURCE:TIER with TIER high, medium or low. OpsTend calls models by their explicit ids and chooses by itself; other clients may use aliases. The model API takes the client key; the management API (/admin/v1) takes the admin password or the page's session, never the client key. See docs/gateway.md."
+  "description": "One OpenAI-compatible API for local models (the engine), subscription CLIs (Codex, Gemini through Google's Antigravity CLI, signed-in Ollama) and cloud APIs with a key. Model ids are SOURCE:MODEL; aliases are SCOPE:TIER and SOURCE:TIER with TIER high, medium or low. OpsTend calls models by their explicit ids and chooses by itself; other clients may use aliases. The model API takes a client key (the shared one of the setting api_key, or one made for a named client under /admin/v1/clients); the management API (/admin/v1) takes the admin password or the page's session, never a client key. See docs/gateway.md."
  },
  "servers": [
   {
@@ -15,7 +15,7 @@
    "client": {
     "type": "http",
     "scheme": "bearer",
-    "description": "The client key (setting api_key)."
+    "description": "A client key: the setting api_key, or a key made for a named client (POST /admin/v1/clients)."
    },
    "admin": {
     "type": "http",
@@ -261,6 +261,110 @@
      },
      "label": {
       "type": "string"
+     }
+    }
+   },
+   "ClientRequest": {
+    "type": "object",
+    "required": [
+     "name"
+    ],
+    "properties": {
+     "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+     },
+     "scope": {
+      "enum": [
+       "local",
+       "subscription",
+       "cloud"
+      ],
+      "description": "The farthest class of models the key may use; never farther than the setting key_scope, which is also the default."
+     }
+    }
+   },
+   "Client": {
+    "type": "object",
+    "required": [
+     "name",
+     "scope",
+     "created"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "scope": {
+      "enum": [
+       "local",
+       "subscription",
+       "cloud"
+      ]
+     },
+     "created": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "ClientList": {
+    "type": "object",
+    "required": [
+     "clients"
+    ],
+    "properties": {
+     "clients": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Client"
+      }
+     }
+    }
+   },
+   "ClientKey": {
+    "type": "object",
+    "required": [
+     "name",
+     "scope",
+     "created",
+     "key"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "scope": {
+      "enum": [
+       "local",
+       "subscription",
+       "cloud"
+      ]
+     },
+     "created": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "key": {
+      "type": "string",
+      "readOnly": true,
+      "description": "The client's key, `gwk_` and 43 characters, for Authorization: Bearer. Shown once: the gateway keeps only its hash."
+     }
+    }
+   },
+   "ClientRevoked": {
+    "type": "object",
+    "required": [
+     "name",
+     "revoked"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "revoked": {
+      "type": "boolean",
+      "description": "false: there was no key of that name."
      }
     }
    }
@@ -1533,6 +1637,139 @@
       }
      }
     }
+   }
+  },
+  "/admin/v1/clients": {
+   "get": {
+    "summary": "The clients that have a key of their own: names, scopes, times; never a key",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ClientList"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   },
+   "post": {
+    "summary": "Make a key for a named client; the key is in this answer only",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ClientKey"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ClientRequest"
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/clients/{name}": {
+   "delete": {
+    "summary": "Switch a client's key off, at once; a name without a key is no error",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ClientRevoked"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+      }
+     }
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
    }
   }
  }

@@ -1,7 +1,8 @@
 """The gateway's HTTPS server: the model API for the client, the management API and
 the management page, all on one port.
 
-Model API (the client's key, `Authorization: Bearer KEY`):
+Model API (a client's key, `Authorization: Bearer KEY`: the shared key of the setting
+`api_key`, or a key of its own made through the management API, see gateway/clients.py):
 
     GET  /v1/models?scope=local|subscription|cloud   models and aliases of the classes in scope
     POST /v1/chat/completions                        an answer, routed by the model id or
@@ -9,7 +10,7 @@ Model API (the client's key, `Authorization: Bearer KEY`):
 
 Management API (the admin password as a Bearer token, or the page's session): under
 /admin/v1/, described in gateway/openapi.json (served at /admin/v1/openapi.json).
-The client's key opens nothing there, and the admin password nothing under /v1/.
+A client's key opens nothing there, and the admin password nothing under /v1/.
 
 Management page: /ui/ (static files, a strict content security policy).
 """
@@ -30,6 +31,7 @@ from typing import Any
 
 import inference
 from gateway.catalog import TIERS, Catalog
+from gateway.clients import Client, Clients
 from gateway.cloud import PRESETS, Connections
 from gateway.common import CLASSES, ERRORS, GatewayError, Model, Relay, Source, chunks, log, within
 from gateway.local import Engine
@@ -56,6 +58,7 @@ class Gateway:
         self.engine = Engine(settings) if settings.engine_url else None
         self.backends: dict[str, Backend] = {name: KINDS[name](settings) for name in settings.backends}
         self.connections = Connections(settings)
+        self.clients = Clients(settings)
         self.catalog = Catalog(settings.state)
         self.limits: dict[str, dict[str, Any]] = {}  # source: the last limit it reported
 
@@ -195,6 +198,7 @@ class Handler(BaseHTTPRequestHandler):
     gateway: Gateway
     sessions: dict[str, float]
     lock: threading.Lock
+    client_name = ""  # the named client of the request being answered, for the log line
 
     # -- plumbing --------------------------------------------------------------------
 
@@ -224,10 +228,15 @@ class Handler(BaseHTTPRequestHandler):
         scheme, _, token = self.headers.get("authorization", "").partition(" ")
         return token.strip().encode() if scheme.lower() == "bearer" else b""
 
-    def _client(self) -> None:
-        if not hmac.compare_digest(self._bearer(), self.gateway.s.api_key.encode()):
+    def _client(self) -> Client:
+        """Who the key belongs to. Every wrong key gets the same answer, whether it never
+        existed, was revoked or is only close: the answer says nothing about the keys."""
+        who = self.gateway.clients.identify(self._bearer())
+        if who is None:
             raise GatewayError(401, "a valid API key is required (Authorization: Bearer KEY)", "invalid_api_key",
                                "authentication_error")  # fmt: skip
+        self.client_name = who.name
+        return who
 
     def _session(self) -> str:
         for part in self.headers.get("cookie", "").split(";"):
@@ -271,13 +280,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _route(self, method: str) -> None:
         started = time.monotonic()
+        self.client_name = ""  # a connection serves several requests
         parsed = urllib.parse.urlsplit(self.path)
         path, query = urllib.parse.unquote(parsed.path), urllib.parse.parse_qs(parsed.query)
         status = 0
         try:
             if path.startswith("/v1/") or path in ("/models", "/chat/completions"):
-                self._client()
-                status = self._api(method, path, query)
+                status = self._api(method, path, query, self._client())
             elif path == "/health" and method == "GET":  # as llama.cpp's: up or not, and nothing else
                 self._send(200, {"status": "ok"})
                 status = 200
@@ -307,7 +316,8 @@ class Handler(BaseHTTPRequestHandler):
             log(f"gateway: {method} {path} failed: {type(exc).__name__}: {exc}")
             self._fail(GatewayError(500, "the gateway failed; its log says why", "internal_error"))
         finally:
-            log(f"gateway: {method} {path} {status} {time.monotonic() - started:.1f}s")
+            who = f" client={self.client_name}" if self.client_name else ""
+            log(f"gateway: {method} {path} {status} {time.monotonic() - started:.1f}s{who}")
 
     def do_GET(self) -> None:  # noqa: N802 - the base class's name
         self._route("GET")
@@ -320,28 +330,28 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- the model API ---------------------------------------------------------------
 
-    def _api(self, method: str, path: str, query: dict[str, list[str]]) -> int:
+    def _api(self, method: str, path: str, query: dict[str, list[str]], who: Client) -> int:
         s = self.gateway.s
         if method == "GET" and path in ("/v1/models", "/models"):
             scope = scope_of(query, s.default_scope)
-            if not within(scope, s.key_scope):
-                scope = s.key_scope
+            if not within(scope, who.scope):
+                scope = who.scope
             listed = self.gateway.models(scope, with_aliases=True)
             self._send(200, {"object": "list", "scope": scope, "data": [m.listed() for m in listed]})
             return 200
         if method == "POST" and path in ("/v1/chat/completions", "/chat/completions"):
-            return self._chat(self._body())
+            return self._chat(self._body(), who)
         raise GatewayError(404, f"no such endpoint: {method} {path}", "not_found")
 
-    def _chat(self, body: dict[str, Any]) -> int:
+    def _chat(self, body: dict[str, Any], who: Client) -> int:
         model = body.get("model")
         if not isinstance(model, str) or not model:
             raise GatewayError(400, "name a model, as GET /v1/models lists them", "model_required")
         if not isinstance(body.get("messages"), list) or not body["messages"]:
             raise GatewayError(400, "messages must be a non-empty list", "messages_required")
         source, slug, resolved = self.gateway.resolve(model)
-        if not within(source.cls, self.gateway.s.key_scope):
-            raise GatewayError(403, f"this key may use models up to the class {self.gateway.s.key_scope}; "
+        if not within(source.cls, who.scope):
+            raise GatewayError(403, f"this key may use models up to the class {who.scope}; "
                                     f"{resolved} is {source.cls}", "model_not_allowed")  # fmt: skip
         answer = self.gateway.answer(source, slug, body, time.monotonic() + self.gateway.s.timeout)
         said = {"x-model-resolved": resolved}
@@ -458,6 +468,12 @@ class Handler(BaseHTTPRequestHandler):
             found = g.connections.remove(gone.group(1))
         elif (method, path) == ("GET", "/errors"):
             found = {"errors": ERRORS.list()}
+        elif (method, path) == ("GET", "/clients"):
+            found = {"clients": g.clients.describe()}
+        elif (method, path) == ("POST", "/clients"):
+            found = g.clients.add(self._body())
+        elif method == "DELETE" and (gone := re.fullmatch(r"/clients/([^/]+)", path)):
+            found = g.clients.revoke(gone.group(1))
         else:
             raise GatewayError(404, f"no such endpoint: {method} /admin/v1{path}", "not_found")
         self._send(200, found)

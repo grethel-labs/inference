@@ -76,10 +76,11 @@ The model API (`GET /v1/models`, `POST /v1/chat/completions`; `/models` and
 `POST /admin/v1/subscriptions/{backend}/sign-in`, `/admin/v1/subscriptions/{backend}/code`,
 `/admin/v1/subscriptions/{backend}/sign-out`, `GET`/`POST /admin/v1/connections`,
 `GET /admin/v1/connections/presets`, `DELETE /admin/v1/connections/{id}`,
+`GET`/`POST /admin/v1/clients`, `DELETE /admin/v1/clients/{name}` (keys of named clients),
 `POST`/`DELETE /admin/v1/session`, `GET /admin/v1/openapi.json`.
 
-Each route takes exactly one kind of credential: `/v1/` the client's key
-(`GATEWAY_API_KEY`), `/admin/v1/` the admin password (`GATEWAY_ADMIN_PASSWORD`) or the
+Each route takes exactly one kind of credential: `/v1/` a client's key (the shared
+`GATEWAY_API_KEY`, or the key of a named client, [gateway.md](gateway.md#client-keys)), `/admin/v1/` the admin password (`GATEWAY_ADMIN_PASSWORD`) or the
 page's session; `GET /health`, `GET /admin/v1/openapi.json` and the session itself need
 none. The checks try every route of the OpenAPI document without a credential and with
 each wrong one.
@@ -89,9 +90,11 @@ with the HTTP status. The message says what to do; the `code` is stable:
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| `invalid_api_key`, `invalid_admin_password` | 401 | the credential is missing or wrong |
+| `invalid_api_key`, `invalid_admin_password` | 401 | the credential is missing, wrong or (a client key) switched off; the words are the same for all |
 | `csrf` | 403 | a change through the page's session without the header `X-Gateway-UI: 1` |
-| `model_not_allowed` | 403 | the key's `GATEWAY_KEY_SCOPE` does not reach the model's class |
+| `model_not_allowed` | 403 | the key's scope (at most `GATEWAY_KEY_SCOPE`) does not reach the model's class |
+| `client_exists` | 409 | a client key of that name exists; switch it off first |
+| `invalid_name`, `too_many_clients` | 400 | a client name that is not 1 to 63 small letters, digits or `-`; 500 client keys exist |
 | `model_required`, `messages_required`, `invalid_model`, `invalid_scope`, `invalid_json`, `invalid_request` | 400 | the request is incomplete or malformed |
 | `tools_unsupported` | 400 | the Codex and Antigravity CLIs answer in text only |
 | `context_length_exceeded` | 400 | the conversation is longer than the backend takes |
@@ -116,7 +119,8 @@ adds `scored_by`. A field without a value is left out.
 
 ## Commands
 
-All print one JSON object with `--format json` (the gateway's always). Exit codes: 0
+All print one JSON object with `--format json` (the gateway's always; the one exception is
+`gateway client-key-add`, which prints the key on one line). Exit codes: 0
 done, 1 failed (also unhealthy, or an upgrade that went back), 2 invalid configuration,
 3 not applicable here.
 
@@ -129,6 +133,8 @@ done, 1 failed (also unhealthy, or an upgrade that went back), 2 invalid configu
   `status`, `health`, `bench`, `models`, `key`, `connect`, `certificate`, `backup`,
   `restore`, `prune`, with the same options.
 - **`gateway OPERATION`** (gateway image): `run` (the default), `connection`,
+  `client-key-add NAME [--scope S]` (prints the key alone on its first line, not a JSON
+  object), `client-key-revoke NAME`, `client-keys`,
   `sign-in BACKEND`, `sign-in-code gemini CODE`, `sign-in-status`, `sign-out BACKEND`,
   `status`, `health`. `BACKEND` is `codex`, `gemini` or `ollama`.
 
@@ -206,7 +212,7 @@ the action ids, the services' ports and volume paths.
 | Manifest (id) | Settings | Actions |
 | --- | --- | --- |
 | `adapter.yaml`, `adapter-vulkan.yaml` (`inference`, `inference-vulkan`) | `model`, `names`, `context`, `malware_scan`, `api_key` | `connection` |
-| `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama` |
+| `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama`, `client-key-add`, `client-key-revoke` |
 | `inference-gateway-remote.yaml` (`inference-gateway-remote`) | `names`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key` | as above |
 
 The model ids a setting offers as options (`qwen3.5-4b`, `qwen3-0.6b`) stay in the model

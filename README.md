@@ -154,7 +154,8 @@ variable with the standard it follows, and what stays stable between versions.
 
 - Model files are untrusted input: only GGUF is accepted, every file is pinned (commit,
   size, SHA-256) and its header is read before anything is downloaded.
-- The client's key opens only the model API, the gateway's admin password only its
+- A client's key (the shared one, or one made for each named client and switched off at
+  once) opens only the model API, the gateway's admin password only its
   management API and page; keys of cloud connections are encrypted at rest.
 - Every connection out of the gateway goes through the application's allowlist proxy.
 - Released images are signed. What each check finds and what it does not:
