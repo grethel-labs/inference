@@ -106,8 +106,8 @@ itself; nobody types it.
   name. Making a second key for a name answers 409 `client_exists`: switch the first off
   before (the old key cannot be shown again). At most 500 clients.
 - **The key** is `gwk_` and 43 characters of 256 random bits. The gateway keeps only a
-  keyed hash of it (HMAC-SHA256 under a key derived from `secret_key`, which is not in the
-  state volume), with the name, scope and time, in `state/clients.json` (mode 0600, in the
+  salted, slow hash of it (PBKDF2-HMAC-SHA256, 20,000 rounds, the salt derived from
+  `secret_key`, which is not in the state volume), with the name, scope and time, in `state/clients.json` (mode 0600, in the
   volume that is backed up, so a restore keeps the keys). The file alone, a backup or a
   copied volume, cannot be used to test a guess. A changed `secret_key` makes every client
   key stop matching, as it does for the stored keys of cloud connections: the start says

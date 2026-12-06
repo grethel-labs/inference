@@ -7,11 +7,12 @@ switched off when the application goes, without touching another client:
 
 * **Named.** `[a-z0-9][a-z0-9-]{0,62}`, one key per name. The name is no secret: it is in
   the list and in the log line of every request the key makes.
-* **Made here, shown once.** `gwk_` and 256 random bits. Only a keyed hash of the key is
-  kept (`state/clients.json`, mode 0600, in the volume that is backed up): HMAC-SHA256
-  under a key derived from `GATEWAY_SECRET_KEY`, which is not in that volume. A key is
-  random and long, so there is nothing to search for with a slow hash; and the file alone
-  (a backup, a copied volume) cannot even be used to test a guess. The price: a changed
+* **Made here, shown once.** `gwk_` and 256 random bits. Only a salted, slow hash of the
+  key is kept (`state/clients.json`, mode 0600, in the volume that is backed up):
+  PBKDF2-HMAC-SHA256, `ROUNDS` rounds, the salt derived from `GATEWAY_SECRET_KEY`, which
+  is not in that volume. A key is random and long, so there is nothing to search for; and
+  the file alone (a backup, a copied volume) cannot even be used to test a guess. A
+  request costs one hash, about two milliseconds. The price: a changed
   `GATEWAY_SECRET_KEY` makes every client key stop matching, as it does for the stored
   keys of cloud connections; the start says so and the list shows it.
 * **Constant time.** A presented key is hashed and the hash is compared with every stored
@@ -27,6 +28,7 @@ switched off when the application goes, without touching another client:
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import re
@@ -57,11 +59,12 @@ class Client:
     scope: str  # the farthest class of models the key may use
 
 
-CHECK = b"client keys v1"  # what the pepper signs, to tell that the secret changed
+CHECK = b"client keys v1"  # what is hashed to tell that the secret changed
+ROUNDS = 20_000  # about 2 ms a request: the key is random, so this is for form, not for the margin
 
 
 def pepper(secret: str) -> bytes:
-    """The key of the hashes: derived from the gateway's secret, never stored beside them."""
+    """The salt of the hashes: derived from the gateway's secret, never stored beside them."""
     hkdf = HKDF(algorithm=hashes.SHA256(), length=32, salt=b"inference-gateway", info=b"client key hashes v1")
     return hkdf.derive(secret.encode())
 
@@ -83,7 +86,7 @@ class Clients:
         self.shared = self.digest(settings.api_key.encode())
 
     def digest(self, token: bytes) -> bytes:
-        return hmac.digest(self.pepper, token, "sha256")
+        return hashlib.pbkdf2_hmac("sha256", token, self.pepper, ROUNDS)
 
     def _load(self) -> None:
         if not self.path.exists():

@@ -59,7 +59,7 @@ class ClientCase(unittest.TestCase):
         return self.b.call("GET", "/v1/models" + query, key=key)[0]
 
     def hashed(self, key: str) -> bytes:
-        """What the gateway keeps of a key: HMAC-SHA256 under a key of its own secret."""
+        """What the gateway keeps of a key: a salted PBKDF2 hash, the salt from its own secret."""
         return self.b.gateway.clients.digest(key.encode())
 
     def chat_with(self, key: str, model: str) -> tuple[int, dict]:
@@ -322,7 +322,7 @@ class Keeping(ClientCase):
         self.assertNotIn(key, text)
         self.assertNotIn(key[4:], text)
         self.assertIn(self.hashed(key).hex(), text)
-        # A keyed hash: the file with a plain SHA-256 guess does not even test a guess.
+        # A salted slow hash: the file with a plain SHA-256 guess does not even test a guess.
         self.assertNotIn(hashlib.sha256(key.encode()).hexdigest(), text)
         self.assertEqual(list(json.loads(text)["clients"]), ["app"])
         self.assertEqual(sorted(p.name for p in path.parent.glob(".*.part")), [], "no half-written file stays")
@@ -349,11 +349,11 @@ class Keeping(ClientCase):
         self.assertNotIn("error", other.clients.describe())
         self.assertEqual(other.clients.identify(fresh.encode()).name, "new")  # type: ignore[union-attr]
 
-    def test_the_shared_secret_is_not_the_key_of_the_hashes(self) -> None:
-        import hmac as _hmac
-
+    def test_the_hash_is_slow_and_salted_by_the_secret(self) -> None:
         key = self.make("app")
-        self.assertNotEqual(self.hashed(key), _hmac.digest(SECRET.encode(), key.encode(), "sha256"))
+        self.assertEqual(self.hashed(key), hashlib.pbkdf2_hmac("sha256", key.encode(), clients.pepper(SECRET), clients.ROUNDS))
+        self.assertGreaterEqual(clients.ROUNDS, 10_000)
+        self.assertNotEqual(clients.pepper(SECRET), SECRET.encode())
 
     def test_a_file_that_cannot_be_read_is_not_taken_for_no_keys(self) -> None:
         self.make("app")
