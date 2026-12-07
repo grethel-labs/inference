@@ -36,8 +36,10 @@ is not used. Every check with what it finds, and the reasons, are in
 
 ## Gateway
 
-The client's key opens only the model API, the admin password only the management API
-and page (the checks try every route with each wrong credential); keys of cloud
+A client's key opens only the model API (the shared key, or the key of a named client:
+kept as a hash, compared in constant time, switched off at once and never shown again),
+the admin password only the management API and page (the checks try every route with
+each wrong credential, and with a client key); keys of cloud
 connections are encrypted at rest and never shown again; sign-ins of the subscription
 tools stay in the gateway's state volume, readable by the gateway's user only; every
 connection out goes through the application's allowlist proxy. The management page

@@ -74,7 +74,8 @@ Two ways to run the same thing, from the same code:
 - `inference/malware.py`: the optional ClamAV scan of model files (clamscan, and
   freshclam for its signatures in a container); off by default.
 - `inference/control.py`: the engine's control API for the gateway (container only).
-- `gateway/`: the gateway; `bin/gateway` its entry point.
+- `gateway/`: the gateway; `bin/gateway` its entry point. `gateway/clients.py`: the keys
+  of named clients (hashes, constant-time check, switched off at once).
 - `inference/certs.py`: the authority and the server certificate (through `openssl`).
 - `inference/keys.py`: one key per client; llama.cpp gets a file with keys only.
 - `inference/backup.py`: keys and certificates as one archive, checked before restore.

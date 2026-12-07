@@ -1,9 +1,11 @@
 {
  "_about": "The stable interface of this repository, read from the code by tests/test_contract.py and described in docs/interfaces.md. Changing it: see that test's docstring. env_internal: variables for tests and image builds, not part of the interface.",
  "gateway_api": [
+  "DELETE /admin/v1/clients/{name}",
   "DELETE /admin/v1/connections/{id}",
   "DELETE /admin/v1/local/models/{id}",
   "DELETE /admin/v1/session",
+  "GET /admin/v1/clients",
   "GET /admin/v1/connections",
   "GET /admin/v1/connections/presets",
   "GET /admin/v1/errors",
@@ -16,6 +18,7 @@
   "GET /admin/v1/subscriptions",
   "GET /health",
   "GET /v1/models",
+  "POST /admin/v1/clients",
   "POST /admin/v1/connections",
   "POST /admin/v1/engine/trust",
   "POST /admin/v1/local/models",
@@ -33,6 +36,7 @@
   "alias_unresolved",
   "backend_failed",
   "busy",
+  "client_exists",
   "connection_broken",
   "context_length_exceeded",
   "csrf",
@@ -52,6 +56,7 @@
   "invalid_kind",
   "invalid_model",
   "invalid_models",
+  "invalid_name",
   "invalid_request",
   "invalid_scope",
   "invalid_settings",
@@ -72,6 +77,7 @@
   "request_too_large",
   "sign_in_failed",
   "timeout",
+  "too_many_clients",
   "tools_unsupported",
   "unknown_backend",
   "upstream_down",
@@ -136,6 +142,9 @@
   "sign-in-code",
   "sign-in-status",
   "sign-out",
+  "client-key-add",
+  "client-key-revoke",
+  "client-keys",
   "status",
   "health"
  ],
@@ -546,6 +555,14 @@
      "gateway",
      "sign-out",
      "ollama"
+    ],
+    "client-key-add": [
+     "gateway",
+     "client-key-add"
+    ],
+    "client-key-revoke": [
+     "gateway",
+     "client-key-revoke"
     ]
    },
    "services": {
@@ -689,6 +706,14 @@
      "gateway",
      "sign-out",
      "ollama"
+    ],
+    "client-key-add": [
+     "gateway",
+     "client-key-add"
+    ],
+    "client-key-revoke": [
+     "gateway",
+     "client-key-revoke"
     ]
    },
    "services": {
@@ -801,6 +826,14 @@
      "gateway",
      "sign-out",
      "ollama"
+    ],
+    "client-key-add": [
+     "gateway",
+     "client-key-add"
+    ],
+    "client-key-revoke": [
+     "gateway",
+     "client-key-revoke"
     ]
    },
    "services": {

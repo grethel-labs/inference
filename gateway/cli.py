@@ -9,13 +9,23 @@ sign-in B        start signing in subscription backend B (codex, gemini, ollama)
 sign-in-code gemini CODE   finish Google's sign-in with the code the browser showed
 sign-in-status   per subscription backend: signed in or not, and the account
 sign-out B       sign backend B out; its stored sign-in is deleted
+client-key-add [--scope S] NAME
+                 make a key of its own for the client NAME (small letters, digits, '-')
+                 and print it, alone, on the first line; it is not shown again. The
+                 server keeps only its hash
+client-key-revoke NAME
+                 switch that client's key off, at once and without a restart; no other
+                 key is touched. A name without a key is no error
+client-keys      the clients that have a key: name, scope, creation time; never a key
 status           everything the management API's status says
 health           the server answers (exit code 1 if not)
 build-tools      (image build only) download, check and unpack the pinned tools
 
 The actions talk to the running server's management API with the admin password (the
 same environment as the server), trusting only the authority in the state volume.
-Every command prints one JSON object. Invalid configuration: exit code 2. Failure: 1.
+Every command prints one JSON object, except client-key-add, which prints the key on one
+line and nothing else (a failure prints the object). Invalid configuration or arguments:
+exit code 2. Failure: 1.
 """
 
 from __future__ import annotations
@@ -35,6 +45,7 @@ from typing import Any
 
 from gateway import settings as config
 from gateway import tools
+from gateway.clients import NAME as CLIENT_NAME
 from gateway.common import GatewayError, log
 from gateway.server import Gateway, run_in_thread, serve
 from gateway.subscription import Ollama
@@ -61,13 +72,14 @@ class Client:
         given = os.environ.get("GATEWAY_CONTROL_HOST", "")
         self.hosts = [given] if given else ["127.0.0.1", "gateway"]
 
-    def call(self, path: str, body: Any = None, timeout: float = 600) -> Any:
+    def call(self, path: str, body: Any = None, timeout: float = 600, method: str | None = None) -> Any:
         failure: Exception | None = None
         for host in self.hosts:
             request = urllib.request.Request(  # noqa: S310 - always https
                 f"https://{host}:{self.s.port}{path}",
                 data=json.dumps(body).encode() if body is not None else None,
                 headers={"authorization": f"Bearer {self.s.admin_password}", "content-type": "application/json"},
+                method=method,
             )
             try:
                 with self.opener.open(request, timeout=timeout) as answer:
@@ -157,8 +169,8 @@ class Supervisor:
         return 0
 
 
-OPERATIONS = ("run", "connection", "sign-in", "sign-in-code", "sign-in-status", "sign-out", "status", "health",
-              "build-tools")
+OPERATIONS = ("run", "connection", "sign-in", "sign-in-code", "sign-in-status", "sign-out", "client-key-add",
+              "client-key-revoke", "client-keys", "status", "health", "build-tools")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -166,11 +178,15 @@ def main(argv: list[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
     parser.add_argument("operation", nargs="?", default="run",
                         choices=OPERATIONS)
-    parser.add_argument("backend", nargs="?", help="sign-in, sign-in-code, sign-out: codex, gemini or ollama")
+    parser.add_argument("backend", nargs="?", metavar="backend|name",
+                        help="sign-in, sign-in-code, sign-out: codex, gemini or ollama; client-key-add and "
+                             "client-key-revoke: the client's name")  # fmt: skip
     parser.add_argument("code", nargs="?", help="sign-in-code: the code (or address) the browser showed")
+    parser.add_argument("--scope",
+                        help="client-key-add: the farthest class of models the key may use (default: GATEWAY_KEY_SCOPE)")
     parser.add_argument("--arch", default=os.uname().machine, help="build-tools: amd64 or arm64")
     parser.add_argument("--opt", default="/opt/gateway", help="build-tools: where the tools go")
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)  # also `client-key-add --scope S NAME`: older Pythons need this
     result: dict[str, Any] = {}
     code = 0
     try:
@@ -191,6 +207,20 @@ def main(argv: list[str] | None = None) -> int:
                     body["code"] = args.code
                 step = {"sign-in": "sign-in", "sign-in-code": "code", "sign-out": "sign-out"}[args.operation]
                 result = client.call(f"/admin/v1/subscriptions/{args.backend}/{step}", body)
+            elif args.operation in ("client-key-add", "client-key-revoke"):
+                if not CLIENT_NAME.fullmatch(args.backend or "") or args.code:
+                    raise Invalid(f"{args.operation} needs the client's name: 1 to 63 small letters, digits or '-', "
+                                  "not starting with '-'")  # fmt: skip
+                if args.scope is not None and (args.operation != "client-key-add" or args.scope not in config.SCOPES):
+                    raise Invalid(f"--scope is for client-key-add, one of {', '.join(config.SCOPES)}")
+                if args.operation == "client-key-revoke":
+                    result = client.call(f"/admin/v1/clients/{args.backend}", method="DELETE")
+                else:
+                    made = client.call("/admin/v1/clients", {"name": args.backend, **({"scope": args.scope} if args.scope else {})})
+                    print(made["key"], flush=True)  # the key, alone: it is the first line of what the action prints
+                    return 0
+            elif args.operation == "client-keys":
+                result = client.call("/admin/v1/clients")
             elif args.operation == "sign-in-status":
                 result = client.call("/admin/v1/subscriptions", timeout=180)
             elif args.operation == "status":

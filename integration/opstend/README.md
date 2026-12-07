@@ -103,12 +103,34 @@ images pinned by tag and digest (`opstend-inference-gateway*.yaml`).
   `secret_key` (encrypts cloud keys), `engine_key` (between gateway and engine).
 - **Actions:** `connection` prints `{"api", "url", "ca_pem", "models"}` as above, with
   ids such as `local:qwen3.5-4b` and `codex:gpt-…`; `sign-in-status`; `sign-in-codex`,
-  `-gemini`, `-ollama`; `sign-out-…`. Gemini's sign-in needs a code typed back: on the
-  management page at `https://ADDRESS:9445/ui/`.
+  `-gemini`, `-ollama`; `sign-out-…`; `client-key-add` and `client-key-revoke` (below).
+  Gemini's sign-in needs a code typed back: on the management page at
+  `https://ADDRESS:9445/ui/`.
 - **Egress:** the allowlist in the manifest (Hugging Face, ClamAV's signatures when
   `malware_scan` is on, OpenAI's sign-in and ChatGPT,
   ollama.com, Google's sign-in and Gemini API hosts, GitHub's release download for
   Google's CLI, and the cloud presets). Each host is commented there.
+
+**Keys for the applications that use the gateway.** An application whose adapter says
+`uses: [{slot: ai-model}]` is given the gateway's address and a key of its own by OpsTend
+(the variables `OPSTEND_AI_MODEL_URL`, `…_TOKEN`, `…_CA_FILE`). The key is made by the
+gateway, through two actions that OpsTend runs in a one-off container beside it, with
+the client's name as the last argument:
+
+| Action | Command | Output |
+| --- | --- | --- |
+| `client-key-add` | `gateway client-key-add [--scope S] [--] NAME`; `S` is `local`, `subscription` or `cloud` (default: the setting `key_scope`), refused above it | the key, alone, on the first line (`gwk_` and 43 characters); on a failure a JSON object with `error` and exit code 1 (2 for a name that is not 1 to 63 small letters, digits or `-`) |
+| `client-key-revoke` | `gateway client-key-revoke NAME` | `{"name", "revoked"}`, exit code 0 also for a name without a key |
+
+The key opens the model API only (`/v1/models`, `/v1/chat/completions`), up to the class
+of the setting `key_scope`; it is kept by the gateway as a hash, compared in constant
+time and refused from the next request after `client-key-revoke`, with no restart. OpsTend
+checks that a key is still accepted with `GET /v1/models`. A second `client-key-add` for
+a name that has a key fails with 409 (the first key cannot be shown again): OpsTend
+makes a new name for a new key, and switches the old one off afterwards. Details and
+what was tried: [docs/gateway.md](../../docs/gateway.md#client-keys). The engine
+manifests (`adapter.yaml`) have no such actions: the engine's keys are read at its
+start, not at once.
 
 **OpsTend uses explicit model ids** (`local:…`, `codex:…`): it chooses with what
 `GET /v1/models?scope=cloud` and `GET /admin/v1/models` say per model (class, backend,
