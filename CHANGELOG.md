@@ -6,7 +6,10 @@ a deprecation is listed under **Deprecated**, a removal (only in a major version
 **Removed**. Before 1.0.0, any release could change the configuration, the commands or
 the container's interface.
 
-## Unreleased
+## 1.1.0 (2026-12-07)
+
+A minor release: it adds to the interface in docs/interfaces.md and changes nothing that was
+there. The gateway's shared key, its routes and its commands work as in 1.0.0.
 
 - **Client keys for the gateway.** Besides the shared key (`api_key`), every client can have
   a key of its own: named, made by the gateway and shown once, kept only as a salted slow hash

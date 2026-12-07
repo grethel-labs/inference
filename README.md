@@ -13,7 +13,7 @@ checked downloads, and models that are easy to switch. Beside it, the **gateway*
 local models, the owner's subscriptions and cloud APIs behind one port. OpsTend installs
 both as applications, and its assistant Zorec uses them.
 
-**Status: 1.0.0.** What stays stable within 1.x: [docs/interfaces.md](docs/interfaces.md#compatibility).
+**Status: 1.1.0.** What stays stable within 1.x: [docs/interfaces.md](docs/interfaces.md#compatibility).
 What was tried:
 
 - **On a host** (`bin/service`, Debian with systemd): one AMD Strix Halo machine (Radeon
@@ -111,7 +111,8 @@ name their source (`local:qwen3.5-4b`, `codex:default`).
 ## In an OpsTend fleet
 
 OpsTend runs inference or the gateway as an application that fills its **AI model** slot
-(`provides: [ai-model]`). The catalog of OpsTend 1.0 carries the adapters of release 1.0.0; OpsTend
+(`provides: [ai-model]`). The catalog of OpsTend 1.0 carries the adapters of release 1.0.0 (release 1.1.0 adds the actions that make a key for each
+application that uses the gateway); OpsTend
 installs the container, updates it after a try on a copy of its data, changes its
 settings, and reads address, certificate authority and models with the action **Show the
 connection data**. Zorec then calls the model with the key OpsTend generated.
