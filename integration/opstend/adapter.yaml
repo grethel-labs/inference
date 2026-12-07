@@ -2,14 +2,14 @@
 # OpsTend adapter for the inference service, CPU image. See README.md beside this file.
 id: inference
 name: Inference
-version: "0.3.0"
+version: "1.1.0"
 description: Language models on your own hardware behind an OpenAI-compatible API (llama.cpp). Runs on the CPU.
 category: ai
 homepage: https://github.com/grethel-labs/inference
 provides: [ai-model]
 services:
   - name: api
-    image: ghcr.io/grethel-labs/inference:0.3.0@sha256:99045cdc90e5761f7956475d96a7c34a861bc1ca2537a2e37ef4c314b32242aa
+    image: ghcr.io/grethel-labs/inference:1.1.0@sha256:12db606fe105fd0cdfe8cd0838ef9dfde02f39b0f257fbd9976f9f0c8c513cd9
     ports: [{container: 9444, exposure: lan}]
     volumes:
       - {name: models, path: /data/models, backup: false}

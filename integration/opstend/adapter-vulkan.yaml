@@ -2,14 +2,14 @@
 # OpsTend adapter for the inference service, Vulkan image (GPU). See README.md beside this file.
 id: inference-vulkan
 name: Inference (GPU)
-version: "0.3.0"
+version: "1.1.0"
 description: Language models on your own hardware behind an OpenAI-compatible API (llama.cpp). Runs on a GPU through Vulkan.
 category: ai
 homepage: https://github.com/grethel-labs/inference
 provides: [ai-model]
 services:
   - name: api
-    image: ghcr.io/grethel-labs/inference:0.3.0-vulkan@sha256:f5bb57a1c1d603766342c319801574a55c2427d987c7a5c73321191c5dc55480
+    image: ghcr.io/grethel-labs/inference:1.1.0-vulkan@sha256:5d55539a43a89efd287f4d8ed3f429b3323a6e0370221764f6b45d90a05625dd
     ports: [{container: 9444, exposure: lan}]
     volumes:
       - {name: models, path: /data/models, backup: false}
