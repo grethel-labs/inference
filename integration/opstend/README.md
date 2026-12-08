@@ -91,7 +91,8 @@ subscriptions and cloud APIs behind one port. Three manifests:
 | --- | --- |
 | [inference-gateway.yaml](inference-gateway.yaml) | gateway (port 9445 on the LAN) and engine on the CPU (internal only) |
 | [inference-gateway-vulkan.yaml](inference-gateway-vulkan.yaml) | the same with the Vulkan engine and a GPU |
-| [inference-gateway-remote.yaml](inference-gateway-remote.yaml) | the gateway alone: subscriptions and cloud, no local models |
+| [inference-gateway-remote.yaml](inference-gateway-remote.yaml) | the gateway alone: subscriptions, cloud, and every engine of the fleet |
+| [inference-engine.yaml](inference-engine.yaml), [inference-engine-vulkan.yaml](inference-engine-vulkan.yaml) | an engine alone, on the host that has the hardware; the gateway above is connected to it by OpsTend |
 
 In the repository they name `:unreleased` images; a release carries them with both
 images pinned by tag and digest (`opstend-inference-gateway*.yaml`).

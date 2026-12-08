@@ -273,6 +273,21 @@ names the hosts: `huggingface.co`, `*.hf.co` (the engine's model downloads),
 `openrouter.ai` (the presets for cloud connections). A connection to another address
 needs its host added to the allowlist.
 
+## Several engines
+
+The gateway can use engines that run as services of their own, besides or instead of the
+one in its application. Each local model is listed once; it is answered by an engine that
+has it, one with it loaded first, and by the next when that one does not answer. The
+answer's `x-engine` header names the engine. With a `_CA_FILE`, the engine's certificate
+and address are verified against that authority; a certificate that does not verify is an
+error and is not treated as an outage. The emergency path starts only when **no** engine
+answers: while one of several is lost, the models only it had give errors.
+
+The management API takes `?engine=NAME` for the model table (`/admin/v1/local/...`) and
+for trusting a certificate anew; without it, the first. An engine reached with a client's
+key lets the gateway change its models only if the engine says so
+(`INFERENCE_CONTROL_CLIENTS=1`).
+
 ## Settings (environment)
 
 | Variable | |
@@ -281,6 +296,7 @@ needs its host added to the allowlist.
 | `GATEWAY_NAMES` | names and addresses in the certificate (default `localhost`) |
 | `GATEWAY_ENGINE_URL`, `GATEWAY_ENGINE_KEY` | the engine, e.g. `https://engine:9444`; without, no local class |
 | `GATEWAY_ENGINE_CONTROL_PORT` | the engine's control API (default 9446) |
+| `OPSTEND_AI_ENGINE_n_URL`, `_TOKEN`, `_CA_FILE`, `_NAME`, `_CONTROL_PORT` | further engines ([below](#several-engines)); OpsTend sets them |
 | `GATEWAY_DEFAULT_SCOPE`, `GATEWAY_KEY_SCOPE` | `local`, `subscription` or `cloud` (defaults `local`, `cloud`) |
 | `GATEWAY_BACKENDS` | `codex,gemini,ollama` by default; empty for none |
 | `GATEWAY_TIMEOUT`, `GATEWAY_QUEUE` | seconds per answer (default 240, 5 to 3600); requests waiting per backend (default 4) |

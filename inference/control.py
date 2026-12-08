@@ -284,6 +284,8 @@ class Handler(BaseHTTPRequestHandler):
         given = self.headers.get("authorization", "").removeprefix("Bearer ").encode()
         if hmac.compare_digest(given, self.server.key.encode()):
             return True
+        if any([hmac.compare_digest(given, value.encode()) for value in self.server.more()]):  # noqa: C419 - all compared
+            return True
         self._send(401, {"error": "a valid key is needed: Authorization: Bearer KEY, with the key of INFERENCE_API_KEY"})
         return False
 
@@ -339,10 +341,12 @@ class Handler(BaseHTTPRequestHandler):
 class ControlServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address: tuple[str, int], control: Control, key: str, cert: Path, key_file: Path) -> None:
+    def __init__(self, address: tuple[str, int], control: Control, key: str, cert: Path, key_file: Path,
+                 more: Callable[[], list[str]] = list) -> None:  # fmt: skip
         super().__init__(address, Handler)
         self.control = control
         self.key = key
+        self.more = more  # further keys that may manage models, read at each request
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(str(cert), str(key_file))

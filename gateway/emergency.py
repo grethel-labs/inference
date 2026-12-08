@@ -368,17 +368,10 @@ class Emergency:
     # -- the outage --------------------------------------------------------------------
 
     def engine_answers(self) -> bool:
-        """The engine's own health: reachable and not failing. A certificate that does not
-        match is not taken for an outage (somebody may stand in between)."""
+        """Whether a local engine is there, by its own health."""
         engine = self.gateway.engine
         assert engine is not None
-        try:
-            answer = engine.open("GET", "/health", timeout=CHECK_TIMEOUT)
-            with answer:
-                answer.read()
-        except GatewayError as exc:
-            return exc.code != "engine_down"
-        return answer.status < 500
+        return engine.answers(CHECK_TIMEOUT)
 
     def real_answer(self) -> bool:
         engine = self.gateway.engine

@@ -1,14 +1,20 @@
 # yaml-language-server: $schema=./adapter.schema.json
-# OpsTend adapter for the AI gateway without local models: subscriptions and cloud APIs. See README.md beside
+# OpsTend adapter for the AI gateway alone: subscriptions, cloud APIs, and engines of the fleet. See README.md beside
 # this file. The images are set by the release workflow (by digest) when a version is
 # published; this file names what the next release builds.
 id: inference-gateway-remote
-name: AI gateway (no local models)
+name: AI gateway (engines elsewhere)
 version: "0.1.0"
 description: One OpenAI-compatible API for your own subscriptions (ChatGPT through Codex, Gemini, Ollama) and cloud APIs with a key, with a management page.
 category: ai
 homepage: https://github.com/grethel-labs/inference
 provides: [ai-model]
+# Every engine of the fleet (inference-engine, inference-engine-vulkan): local models.
+# Without one the gateway offers subscriptions and cloud only.
+uses:
+  - {slot: ai-engine, required: false, many: true, service: gateway}
+prefers:
+  apart_from: [{slot: ai-engine}]
 services:
   - name: gateway
     image: ghcr.io/grethel-labs/inference-gateway:unreleased
@@ -31,7 +37,7 @@ settings:
   - name: default_scope
     label: Models listed by default
     type: select
-    options: [subscription, cloud]
+    options: [local, subscription, cloud]
     default: cloud
     env: GATEWAY_DEFAULT_SCOPE
     service: gateway
@@ -39,7 +45,7 @@ settings:
   - name: key_scope
     label: Models the API key may use
     type: select
-    options: [subscription, cloud]
+    options: [local, subscription, cloud]
     default: cloud
     env: GATEWAY_KEY_SCOPE
     service: gateway

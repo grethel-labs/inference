@@ -248,6 +248,58 @@ class SupervisorTest(Running):
         self.assertEqual(self.call("/v1/models", key=added["api_key"])["data"][0]["id"], "a")
         self.assertEqual(self.call("/v1/models")["data"][0]["id"], "a")  # the first key still works
 
+    def test_a_client_key_from_another_container_works_and_can_be_switched_off(self):
+        """An orchestrator runs these beside the server, with a /tmp of their own: they
+        cannot signal it, so the server looks at the keys itself."""
+        self.start()
+        other = str(self.top / "another-containers-tmp")
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "bin/container"), "client-key-add", "gateway-1234abcd"],
+            env={**self.env, "INFERENCE_RUN": other}, capture_output=True, text=True,
+        )  # fmt: skip
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        value = done.stdout.splitlines()[0]
+        self.assertRegex(value, r"^[0-9a-f]{64}$")
+        end = time.monotonic() + 20
+        while time.monotonic() < end and not self.answers():
+            time.sleep(0.2)
+        self.assertEqual(self.call("/v1/models", key=value)["data"][0]["id"], "a")
+        code, found = self.tool("client-key-revoke", "gateway-1234abcd", INFERENCE_RUN=other)
+        self.assertEqual((code, found["result"]), (0, "revoked"))
+        end = time.monotonic() + 20
+        while time.monotonic() < end and not self.answers():
+            time.sleep(0.2)
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            self.call("/v1/models", key=value)
+        self.assertEqual(refused.exception.code, 401)
+        self.assertEqual(self.tool("client-key-revoke", "nobody", INFERENCE_RUN=other)[0], 0)
+        self.assertEqual(self.tool("client-key-revoke", "service", INFERENCE_RUN=other)[0], 1)
+
+    def test_a_client_key_manages_models_only_where_that_is_switched_on(self):
+        for switch, expected in (("0", 401), ("1", 200)):
+            with socket.socket() as free:
+                free.bind(("127.0.0.1", 0))
+                port = free.getsockname()[1]
+            self.start(INFERENCE_CONTROL_PORT=str(port), INFERENCE_CONTROL_CLIENTS=switch,
+                       INFERENCE_API_KEY=KEY)  # fmt: skip
+            code, added = self.tool("key", "--add", f"gateway-{switch}")
+            self.assertEqual(code, 0, added)
+            end = time.monotonic() + 20
+            while time.monotonic() < end and not self.answers():
+                time.sleep(0.2)
+            context = ssl.create_default_context(cafile=str(self.trust))
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                                 urllib.request.HTTPSHandler(context=context))  # fmt: skip
+            request = urllib.request.Request(f"https://127.0.0.1:{port}/control/v1/models",
+                                             headers={"authorization": f"Bearer {added['api_key']}"})  # fmt: skip
+            try:
+                with opener.open(request, timeout=10) as answer:
+                    status = answer.status
+            except urllib.error.HTTPError as exc:
+                status = exc.code
+            self.assertEqual(status, expected, switch)
+            self.stop()
+
     def test_other_models_are_taken_and_a_broken_one_goes_back(self):
         self.start()
         self.stop()
