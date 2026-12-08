@@ -81,8 +81,7 @@ def main() -> int:
         result.update(result="failed", error=f"{exc} {detail.strip()[:300]}".strip())
         code = 1
     if args.operation == "client-key-add" and code == 0:
-        print(result["api_key"])  # the key alone on the first line, for an orchestrator
-        return 0
+        return 0  # the key, alone, is what it has written
     # A backup written to standard output must be the only thing there.
     out = sys.stderr if args.operation == "backup" and args.to == "-" else sys.stdout
     if args.format == "json":

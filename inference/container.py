@@ -18,6 +18,7 @@ import re
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -703,13 +704,15 @@ def _wait_taken(paths: ContainerPaths) -> bool:
 
 
 def client_key_add(config: Config, args: argparse.Namespace) -> dict[str, Any]:
-    """A key for one client of an orchestrator, returned once. The server is restarted
-    with it: answers in progress end."""
+    """A key for one client of an orchestrator, written once, alone, to standard output:
+    that line is the interface, so the key is in no report. The server is restarted with
+    it: answers in progress end."""
     if not args.name:
         raise ValueError("client-key-add needs the client's name")
     value = keys.add(args.paths.keys, args.name)
     _wait_taken(args.paths)
-    return {"result": "added", "client": args.name, "api_key": value}
+    os.write(sys.stdout.fileno(), f"{value}\n".encode())
+    return {"result": "added", "client": args.name}
 
 
 def client_key_revoke(config: Config, args: argparse.Namespace) -> dict[str, Any]:
