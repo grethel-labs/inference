@@ -6,6 +6,17 @@ a deprecation is listed under **Deprecated**, a removal (only in a major version
 **Removed**. Before 1.0.0, any release could change the configuration, the commands or
 the container's interface.
 
+## Unreleased
+
+- **The emergency path of the gateway** (off by default): while the engine is down by the
+  gateway's own checks, requests that a client with a grant marks `X-Data-Class:
+  shareable` may be answered by providers approved for it, along a fixed chain, text
+  only, through the proxy, within budgets; answers say `X-Fallback: emergency`. New
+  routes under `/admin/v1/emergency`, `gateway emergency-*` commands and adapter actions
+  in the three gateway manifests, `emergency` and `features` in the status, new error
+  codes. [docs/gateway.md](docs/gateway.md#the-emergency-path). Tried with stand-ins
+  only. Nothing existing changes without a grant.
+
 ## 1.1.0 (2026-12-07)
 
 A minor release: it adds to the interface in docs/interfaces.md and changes nothing that was

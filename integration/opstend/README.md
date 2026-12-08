@@ -132,6 +132,12 @@ what was tried: [docs/gateway.md](../../docs/gateway.md#client-keys). The engine
 manifests (`adapter.yaml`) have no such actions: the engine's keys are read at its
 start, not at once.
 
+The gateway manifests also carry the actions `emergency-status`, `emergency-provider`,
+`emergency-provider-remove`, `emergency-grant`, `emergency-revoke`, `emergency-approve`,
+`emergency-on` and `emergency-off` of [the emergency path](../../docs/gateway.md#the-emergency-path),
+for OpsTend to run when a person decides. A gateway image without them has no such
+action, which is how an orchestrator tells.
+
 **OpsTend uses explicit model ids** (`local:…`, `codex:…`): it chooses with what
 `GET /v1/models?scope=cloud` and `GET /admin/v1/models` say per model (class, backend,
 context, tools, loaded, size and memory, scores, flags). Aliases such as `local:high`

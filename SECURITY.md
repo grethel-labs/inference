@@ -42,6 +42,10 @@ the admin password only the management API and page (the checks try every route 
 each wrong credential, and with a client key); keys of cloud
 connections are encrypted at rest and never shown again; sign-ins of the subscription
 tools stay in the gateway's state volume, readable by the gateway's user only; every
-connection out goes through the application's allowlist proxy. The management page
+connection out goes through the application's allowlist proxy. Nothing of a request for a
+local model goes elsewhere unless a person allowed it for that client and model
+([the emergency path](docs/gateway.md#the-emergency-path): off by default, only requests
+the client marks shareable, text only, budgets, one switch; the secret scan is best
+effort). The management page
 builds its elements without HTML from data and runs under `default-src 'none'`.
 [docs/gateway.md](docs/gateway.md) has the details, including what was not tried.

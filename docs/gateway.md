@@ -132,8 +132,9 @@ itself; nobody types it.
   for every key, also for keys made earlier.
 - **Logs.** The log line of a request says the client's name (`client=NAME`), never a key;
   no error text, answer, status, list or the page's error list holds a key or a hash.
-- **Not built:** limits of rate or budget per client (the gateway has none today, only the
-  queue and time limit per backend, shared by all clients), keys that expire, and a place
+- **Not built:** limits of rate or budget per client outside
+  [the emergency path](#the-emergency-path) (otherwise there are only the queue and time
+  limit per backend, shared by all clients), keys that expire, and a place
   for keys on the management page; use the commands or the API.
 
 **What was tried:** the checks in `tests/test_client_keys.py` against the real server on
@@ -141,6 +142,54 @@ loopback with stand-ins for every backend (making, using, switching off at once,
 clients, wrong and revoked keys, every management route with a client key, constant-time
 comparison, the file, the log and the commands). **Not tried** with a running OpsTend or
 on a lab node.
+
+## The emergency path
+
+While the local engine is down, **chosen** requests of **chosen** applications can be
+answered by a provider you approve. It is off until you allow it, per client key and per
+local model or alias. What you allow:
+
+```
+gateway emergency-provider codex
+gateway emergency-grant --alias local:high --to codex:default --to anthropic:MODEL -- billing
+```
+
+A request goes to a provider only when all of this holds:
+
+| | |
+| --- | --- |
+| The engine is down | the gateway's own check of the engine's health failed 3 times in a row (every 5 s). An error of a request, an overload, a slow or stalled answer or another certificate never counts. |
+| A grant covers it | the client's own key (never the shared one) and exactly the model it asks for |
+| It is marked | the header `X-Data-Class: shareable`. Missing, unknown or `confidential` stays. **Your application decides what it marks**; the gateway cannot tell. |
+| It is text only | `messages` with text, and the numbers `temperature`, `top_p`, penalties, `seed`, `stop`. Tools, functions, files, images, audio, tool results and every other field keep the whole request here. What is sent is built anew from the accepted fields. |
+| It is small enough | 32 KiB by default |
+| No secret is seen | private keys, bearer and basic credentials, common cloud and forge keys, web tokens, `password=` and the like, addresses with a password: refused, or replaced by `[removed]` with `--redact`. A scan finds shapes; it is **not** a guarantee. |
+| Budget is left | per client: 30 requests and 50,000 tokens an hour, 200 requests and 200,000 tokens an outage, 2 hours an outage, answers of at most 1,024 tokens (`--limit`) |
+| The provider is approved | `emergency-provider NAME`; a grant names concrete models, in the order they are tried. The client cannot name a provider or a model. |
+| The way is the proxy | the connection goes through the outbound proxy (`HTTPS_PROXY`), whose allowlist must hold the provider's host. Without a proxy nothing is sent. |
+
+An answer says so: `X-Fallback: emergency`, `X-Fallback-Reason: local_engine_down`,
+`X-Model-Requested` and `X-Model-Resolved`. The log line names client, model, destination,
+class and size, never content; the same holds for the status and the error list, where a
+provider's own words about such a request are left out.
+
+`GET /admin/v1/emergency` (also in `/admin/v1/status`) shows `active`, `since`, `count`,
+`by_client`, `to`, `waiting` and the `last` outage. `emergency-off` ends every grant at
+once. A grant with `--ask-first` answers 503 until a person approves the outage
+(`emergency-approve`). Switching a client's key off removes its grants.
+
+The engine counts as back after 6 good checks in a row, at least 2 minutes after the
+outage began, and a real short answer. Requests in flight finish.
+
+A grant is a decision of its own: it reaches a provider even for a key limited to
+`--scope local`, but never farther than `GATEWAY_KEY_SCOPE`. Subscriptions and cloud
+accounts are used under their provider's terms, and the data is where the provider
+keeps it: that is your decision.
+
+**What was tried:** `tests/test_emergency.py`, against the real server on loopback with
+stand-ins for the engine, a provider and the proxy: every case above. **Not tried:**
+a real engine failing, a real provider or account, the proxy of a running OpsTend, a
+subscription's command-line tool. With one engine, "down" means that engine.
 
 ## The management API (the admin password)
 
