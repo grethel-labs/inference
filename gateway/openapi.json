@@ -527,6 +527,12 @@
        "object",
        "null"
       ]
+     },
+     "available": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
      }
     }
    }

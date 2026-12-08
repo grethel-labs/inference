@@ -592,26 +592,6 @@
      "gateway",
      "emergency-status"
     ],
-    "emergency-provider": [
-     "gateway",
-     "emergency-provider"
-    ],
-    "emergency-provider-remove": [
-     "gateway",
-     "emergency-provider-remove"
-    ],
-    "emergency-grant": [
-     "gateway",
-     "emergency-grant"
-    ],
-    "emergency-revoke": [
-     "gateway",
-     "emergency-revoke"
-    ],
-    "emergency-approve": [
-     "gateway",
-     "emergency-approve"
-    ],
     "emergency-on": [
      "gateway",
      "emergency-on"
@@ -775,26 +755,6 @@
      "gateway",
      "emergency-status"
     ],
-    "emergency-provider": [
-     "gateway",
-     "emergency-provider"
-    ],
-    "emergency-provider-remove": [
-     "gateway",
-     "emergency-provider-remove"
-    ],
-    "emergency-grant": [
-     "gateway",
-     "emergency-grant"
-    ],
-    "emergency-revoke": [
-     "gateway",
-     "emergency-revoke"
-    ],
-    "emergency-approve": [
-     "gateway",
-     "emergency-approve"
-    ],
     "emergency-on": [
      "gateway",
      "emergency-on"
@@ -926,26 +886,6 @@
     "emergency-status": [
      "gateway",
      "emergency-status"
-    ],
-    "emergency-provider": [
-     "gateway",
-     "emergency-provider"
-    ],
-    "emergency-provider-remove": [
-     "gateway",
-     "emergency-provider-remove"
-    ],
-    "emergency-grant": [
-     "gateway",
-     "emergency-grant"
-    ],
-    "emergency-revoke": [
-     "gateway",
-     "emergency-revoke"
-    ],
-    "emergency-approve": [
-     "gateway",
-     "emergency-approve"
     ],
     "emergency-on": [
      "gateway",

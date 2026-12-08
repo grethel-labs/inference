@@ -174,7 +174,8 @@ class and size, never content; the same holds for the status and the error list,
 provider's own words about such a request are left out.
 
 `GET /admin/v1/emergency` (also in `/admin/v1/status`) shows `active`, `since`, `count`,
-`by_client`, `to`, `waiting` and the `last` outage. `emergency-off` ends every grant at
+`by_client`, `to`, `waiting` and the `last` outage; at `/admin/v1/emergency` also
+`available`: the providers a chain may name, with their hosts and models. `emergency-off` ends every grant at
 once. A grant with `--ask-first` answers 503 until a person approves the outage
 (`emergency-approve`). Switching a client's key off removes its grants.
 

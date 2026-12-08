@@ -497,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
             found = g.clients.revoke(gone.group(1))
             g.emergency.revoke(gone.group(1))
         elif (method, path) == ("GET", "/emergency"):
-            found = g.emergency.describe()
+            found = g.emergency.describe(available=True)
         elif (method, path) == ("POST", "/emergency"):
             found = g.emergency.switch(self._body())
         elif (method, path) == ("POST", "/emergency/providers"):

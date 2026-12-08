@@ -544,7 +544,24 @@ class Emergency:
 
     # -- what it says ------------------------------------------------------------------
 
-    def describe(self) -> dict[str, Any]:
+    def available(self) -> list[dict[str, Any]]:
+        """The providers a chain may name: whether each is ready, the host it is reached
+        at (cloud connections; the tools of subscriptions have their own) and its models."""
+        found = []
+        for source in self.gateway.sources():
+            if source.cls == "local":
+                continue
+            try:
+                ready = source.ready()
+                models = [m.id for m in source.models()] if ready else []
+            except GatewayError:
+                ready, models = False, []
+            host = urllib.parse.urlsplit(getattr(source, "base", "")).hostname
+            found.append({"name": source.name, "class": source.cls, "ready": ready, "host": host, "models": models})
+        return found
+
+    def describe(self, available: bool = False) -> dict[str, Any]:
+        more = {"available": self.available()} if available else {}  # may ask the providers: not under the lock
         with self.lock:
             incident = self.state["incident"]
             grants = [{"client": c, "alias": a, **{k: g[k] for k in ("chain", "ceiling", "secrets", "ask_first",
@@ -553,6 +570,7 @@ class Emergency:
             active = bool(incident is not None and self.state["enabled"] and grants)
             approved = incident["approved"] if incident else []
             return {
+                **more,
                 "enabled": self.state["enabled"],
                 "providers": list(self.state["providers"]),
                 "grants": grants,

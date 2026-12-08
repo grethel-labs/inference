@@ -12,8 +12,8 @@ the container's interface.
   gateway's own checks, requests that a client with a grant marks `X-Data-Class:
   shareable` may be answered by providers approved for it, along a fixed chain, text
   only, through the proxy, within budgets; answers say `X-Fallback: emergency`. New
-  routes under `/admin/v1/emergency`, `gateway emergency-*` commands and adapter actions
-  in the three gateway manifests, `emergency` and `features` in the status, new error
+  routes under `/admin/v1/emergency`, `gateway emergency-*` commands, the adapter actions
+  `emergency-status`, `emergency-on` and `emergency-off` in the three gateway manifests, `emergency` and `features` in the status, new error
   codes. [docs/gateway.md](docs/gateway.md#the-emergency-path). Tried with stand-ins
   only. Nothing existing changes without a grant.
 

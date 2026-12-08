@@ -534,6 +534,17 @@ class Flapping(Case):
         self.assertFalse(self.status()["engine_down"])
 
 
+class WhatCanBeChosen(Case):
+    def test_the_providers_with_their_hosts_and_models(self) -> None:
+        found = {p["name"]: p for p in self.status()["available"]}
+        self.assertEqual((found["vendor"]["class"], found["vendor"]["host"], found["vendor"]["ready"]),
+                         ("cloud", "localhost", True))
+        self.assertIn("vendor:gpt-test", found["vendor"]["models"])
+        self.assertEqual((found["codex"]["class"], found["codex"]["host"], found["codex"]["models"]),
+                         ("subscription", None, []))
+        self.assertNotIn("available", self.b.admin("GET", "/status")[1]["emergency"])
+
+
 class AskFirst(Case):
     def test_it_waits_for_a_person_and_the_answer_holds_for_this_outage_only(self) -> None:
         self.grant("billing", ask_first=True)

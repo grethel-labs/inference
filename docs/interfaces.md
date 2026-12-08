@@ -229,7 +229,7 @@ the action ids, the services' ports and volume paths.
 | Manifest (id) | Settings | Actions |
 | --- | --- | --- |
 | `adapter.yaml`, `adapter-vulkan.yaml` (`inference`, `inference-vulkan`) | `model`, `names`, `context`, `malware_scan`, `api_key` | `connection` |
-| `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama`, `client-key-add`, `client-key-revoke`, `emergency-status`, `emergency-provider`, `emergency-provider-remove`, `emergency-grant`, `emergency-revoke`, `emergency-approve`, `emergency-on`, `emergency-off` |
+| `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama`, `client-key-add`, `client-key-revoke`, `emergency-status`, `emergency-on`, `emergency-off` |
 | `inference-gateway-remote.yaml` (`inference-gateway-remote`) | `names`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key` | as above |
 
 The model ids a setting offers as options (`qwen3.5-4b`, `qwen3-0.6b`) stay in the model

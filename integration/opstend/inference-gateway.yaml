@@ -205,30 +205,6 @@ actions:
     help: Whether it is on, which applications may use it, which providers are approved and whether it is in use now.
     service: gateway
     command: [gateway, emergency-status]
-  - id: emergency-provider
-    label: Approve a provider for emergencies
-    help: Takes the name of a signed-in subscription or a cloud connection. OpsTend runs it when a person approves the provider.
-    service: gateway
-    command: [gateway, emergency-provider]
-  - id: emergency-provider-remove
-    label: Take a provider's approval back
-    service: gateway
-    command: [gateway, emergency-provider-remove]
-  - id: emergency-grant
-    label: Allow an application the emergency path
-    help: While the local engine is down, requests the application marks as shareable may go to the named models. OpsTend runs it when a person allows it.
-    service: gateway
-    command: [gateway, emergency-grant]
-  - id: emergency-revoke
-    label: Take an application's emergency path away
-    help: Takes the client's name. A client without a grant is no error.
-    service: gateway
-    command: [gateway, emergency-revoke]
-  - id: emergency-approve
-    label: Approve the emergency path for this outage
-    help: Only for grants that ask first.
-    service: gateway
-    command: [gateway, emergency-approve]
   - id: emergency-on
     label: Switch the emergency path on
     service: gateway
