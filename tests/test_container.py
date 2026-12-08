@@ -282,8 +282,9 @@ class SupervisorTest(Running):
                 port = free.getsockname()[1]
             self.start(INFERENCE_CONTROL_PORT=str(port), INFERENCE_CONTROL_CLIENTS=switch,
                        INFERENCE_API_KEY=KEY)  # fmt: skip
-            code, added = self.tool("key", "--add", f"gateway-{switch}")
+            code, added = self.tool("client-key-add", f"gateway-{switch}")
             self.assertEqual(code, 0, added)
+            value = str(added).splitlines()[0]
             end = time.monotonic() + 20
             while time.monotonic() < end and not self.answers():
                 time.sleep(0.2)
@@ -291,7 +292,7 @@ class SupervisorTest(Running):
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                                  urllib.request.HTTPSHandler(context=context))  # fmt: skip
             request = urllib.request.Request(f"https://127.0.0.1:{port}/control/v1/models",
-                                             headers={"authorization": f"Bearer {added['api_key']}"})  # fmt: skip
+                                             headers={"authorization": f"Bearer {value}"})  # fmt: skip
             try:
                 with opener.open(request, timeout=10) as answer:
                     status = answer.status
