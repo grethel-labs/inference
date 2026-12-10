@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from test_emergency import Proxy
 from test_gateway import ADMIN, GatewayCase, Running, servers, settings, tls
 
 from inference.config import Invalid
@@ -73,6 +74,21 @@ class Several(GatewayCase):
         self.assertEqual(status, 200)
         self.assertEqual(self.asked("two"), ["qwen3-0.6b"])
 
+    def test_wired_engine_uses_the_proxy_without_a_direct_fallback(self) -> None:
+        proxy = Proxy()
+        self.addCleanup(proxy.close)
+        env = {**self.env, "HTTPS_PROXY": proxy.url}
+        running = Running(**env)
+        self.addCleanup(running.close)
+        model = "local:qwen3-0.6b"
+        self.assertEqual(running.chat(model)[0], 502)
+        self.assertEqual(self.asked("one") + self.asked("two"), [])
+        target = f"localhost:{self.engines['one'].port}"
+        proxy.allowed.add(target)
+        self.assertEqual(running.chat(model)[0], 200)
+        self.assertIn(target, proxy.asked)
+        self.assertEqual(self.asked("one"), ["qwen3-0.6b"])
+
     def test_another_authority_is_refused_and_is_not_an_outage(self) -> None:
         other = tls(Path(self.tmp.name) / "other").ca
         env = {**self.env, "OPSTEND_AI_ENGINE_1_CA_FILE": str(other), "OPSTEND_AI_ENGINE_2_CA_FILE": str(other)}
@@ -111,6 +127,17 @@ class Configured(unittest.TestCase):
         self.assertEqual([(e.name, e.url, e.control) for e in found],
                          [("engine", "https://engine:9444", 9446), ("engine-1", "https://192.0.2.5:9444", None),
                           ("gpu-box", "https://192.0.2.6:9444", None)])  # fmt: skip
+
+    def test_the_proxy_applies_only_to_wired_engines_and_respects_bypass(self) -> None:
+        env = {**self.base, **self.one, "HTTPS_PROXY": "http://egress:3128",
+               "GATEWAY_ENGINE_URL": "https://engine:9444", "GATEWAY_ENGINE_KEY": "e" * 40}  # fmt: skip
+        bundled, wired = settings.load(env).engines
+        self.assertIsNone(bundled.proxy)
+        self.assertEqual(wired.proxy, ("egress", 3128))
+        _, bypassed = settings.load({**env, "NO_PROXY": "192.0.2.5"}).engines
+        self.assertIsNone(bypassed.proxy)
+        with self.assertRaisesRegex(Invalid, "HTTPS_PROXY"):
+            settings.load({**env, "HTTPS_PROXY": "file://secret"})
 
     def test_refused(self) -> None:
         for wrong, said in (({"OPSTEND_AI_ENGINE_1_URL": "http://192.0.2.5:9444"}, "_URL"),

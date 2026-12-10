@@ -108,8 +108,12 @@ class Engine(Source):
     def connect(self, timeout: float, port: int | None = None) -> http.client.HTTPSConnection:
         connection = None
         try:
+            target_port = port or self.port
+            host, destination = self.at.proxy or (self.host, target_port)
             connection = http.client.HTTPSConnection(
-                self.host, port or self.port, timeout=timeout, context=self._context())  # fmt: skip
+                host, destination, timeout=timeout, context=self._context())  # fmt: skip
+            if self.at.proxy:
+                connection.set_tunnel(self.host, target_port)
             for attempt in range(3):  # a container network's name server sometimes misses one lookup
                 try:
                     connection.connect()
