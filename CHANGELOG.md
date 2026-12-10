@@ -6,7 +6,7 @@ a deprecation is listed under **Deprecated**, a removal (only in a major version
 **Removed**. Before 1.0.0, any release could change the configuration, the commands or
 the container's interface.
 
-## Unreleased
+## 1.2.0 (2026-12-10)
 
 - **Engines as services of their own:** the manifests `inference-engine` and
   `inference-engine-vulkan` (`provides: [ai-engine]`), `inference client-key-add` and
