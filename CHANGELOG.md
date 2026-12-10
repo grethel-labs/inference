@@ -6,6 +6,12 @@ a deprecation is listed under **Deprecated**, a removal (only in a major version
 **Removed**. Before 1.0.0, any release could change the configuration, the commands or
 the container's interface.
 
+## 1.2.1 (2026-12-10)
+
+- Reach separately wired engines through the gateway's configured HTTP proxy, so
+  OpsTend's isolated gateway can connect to an engine on another node. TLS still
+  verifies the engine's own authority over the proxy tunnel.
+
 ## 1.2.0 (2026-12-10)
 
 - **Engines as services of their own:** the manifests `inference-engine` and

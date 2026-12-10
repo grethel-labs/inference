@@ -6,6 +6,8 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import proxy_bypass_environment  # type: ignore[attr-defined]
 
 from inference.config import Invalid
 
@@ -49,6 +51,7 @@ class EngineAt:
     key: str
     ca_file: str  # the authority to trust; "": the certificate is trusted on first use
     control: int | None  # the port of its control API, or None
+    proxy: tuple[str, int] | None = None  # HTTP CONNECT for a separately wired engine
 
 
 @dataclass(frozen=True)
@@ -104,6 +107,22 @@ ENGINE_URL = re.compile(r"https://[A-Za-z0-9.-]+(:\d+)?")
 ENGINE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 
 
+def _engine_proxy(env: dict[str, str], url: str) -> tuple[str, int] | None:
+    raw = env.get("https_proxy") or env.get("HTTPS_PROXY")
+    bypass = {"no": env.get("no_proxy") or env.get("NO_PROXY", "")}
+    if not raw or proxy_bypass_environment(urlsplit(url).netloc, bypass):
+        return None
+    try:
+        proxy = urlsplit(raw)
+        port = proxy.port
+    except ValueError:
+        raise Invalid("HTTPS_PROXY: expected http://HOST:PORT for wired engines") from None
+    if (proxy.scheme != "http" or not proxy.hostname or proxy.username is not None
+            or proxy.path not in ("", "/") or proxy.query or proxy.fragment or port == 0):  # fmt: skip
+        raise Invalid("HTTPS_PROXY: expected http://HOST:PORT for wired engines")
+    return proxy.hostname, 80 if port is None else port
+
+
 def _engines(env: dict[str, str], rule: str) -> tuple[EngineAt, ...]:
     found = []
     url = env.get("GATEWAY_ENGINE_URL", "").rstrip("/")
@@ -126,7 +145,8 @@ def _engines(env: dict[str, str], rule: str) -> tuple[EngineAt, ...]:
         if not ENGINE_NAME.fullmatch(name) or name in {e.name for e in found}:
             raise Invalid(f"{base}_NAME: a name of its own: letters, digits, '.', '_' or '-'")
         control = _number(env, f"{base}_CONTROL_PORT", 0, 1024, 65535) or None
-        found.append(EngineAt(name, url, key, env.get(f"{base}_CA_FILE", ""), control))
+        found.append(EngineAt(name, url, key, env.get(f"{base}_CA_FILE", ""), control,
+                              _engine_proxy(env, url)))  # fmt: skip
     return tuple(found)
 
 

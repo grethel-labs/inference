@@ -283,6 +283,11 @@ and address are verified against that authority; a certificate that does not ver
 error and is not treated as an outage. The emergency path starts only when **no** engine
 answers: while one of several is lost, the models only it had give errors.
 
+Separately wired engines use the gateway's HTTP proxy (`HTTPS_PROXY`) when configured,
+unless the engine is listed in `NO_PROXY`. The proxy opens a CONNECT tunnel to each
+engine's API and control ports. TLS still authenticates the engine through the tunnel.
+A refused tunnel fails the connection. The bundled engine is reached directly.
+
 The management API takes `?engine=NAME` for the model table (`/admin/v1/local/...`) and
 for trusting a certificate anew; without it, the first. An engine reached with a client's
 key lets the gateway change its models only if the engine says so
