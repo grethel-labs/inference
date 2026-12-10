@@ -62,6 +62,17 @@ class Several(GatewayCase):
         self.assertFalse(self.b.gateway.engine.answers(5))
         self.assertEqual(self.answered_by("local:qwen3-0.6b")[0], 502)
 
+    def test_engines_without_explicit_authorities_keep_separate_certificate_pins(self) -> None:
+        env = {k: v for k, v in self.env.items() if not k.endswith("_CA_FILE")}
+        running = Running(**env)
+        self.addCleanup(running.close)
+        status, _ = running.chat("local:qwen3-0.6b")
+        self.assertEqual(status, 200)
+        self.engines["one"].close()
+        status, _ = running.chat("local:qwen3-0.6b")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.asked("two"), ["qwen3-0.6b"])
+
     def test_another_authority_is_refused_and_is_not_an_outage(self) -> None:
         other = tls(Path(self.tmp.name) / "other").ca
         env = {**self.env, "OPSTEND_AI_ENGINE_1_CA_FILE": str(other), "OPSTEND_AI_ENGINE_2_CA_FILE": str(other)}

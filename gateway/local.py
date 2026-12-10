@@ -51,7 +51,10 @@ class Engine(Source):
         parsed = urllib.parse.urlsplit(at.url)
         self.host = parsed.hostname or ""
         self.port = parsed.port or 443
-        self.pin = settings.state / "engine.pem"
+        # Keep the existing pin for a bundled engine. Each separately wired engine
+        # must retain its own trust decision.
+        filename = "engine.pem" if at.name == "engine" else f"engine-{at.name}.pem"
+        self.pin = settings.state / filename
         self.lane = Lane(4, settings.queue + 4)
         self.known = {m["id"]: m for m in table.load().values()}
         self.lock = threading.Lock()
