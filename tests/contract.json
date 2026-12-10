@@ -3,11 +3,14 @@
  "gateway_api": [
   "DELETE /admin/v1/clients/{name}",
   "DELETE /admin/v1/connections/{id}",
+  "DELETE /admin/v1/emergency/grants/{name}",
+  "DELETE /admin/v1/emergency/grants/{name}/{alias}",
   "DELETE /admin/v1/local/models/{id}",
   "DELETE /admin/v1/session",
   "GET /admin/v1/clients",
   "GET /admin/v1/connections",
   "GET /admin/v1/connections/presets",
+  "GET /admin/v1/emergency",
   "GET /admin/v1/errors",
   "GET /admin/v1/health",
   "GET /admin/v1/local/models",
@@ -20,6 +23,10 @@
   "GET /v1/models",
   "POST /admin/v1/clients",
   "POST /admin/v1/connections",
+  "POST /admin/v1/emergency",
+  "POST /admin/v1/emergency/approve",
+  "POST /admin/v1/emergency/grants",
+  "POST /admin/v1/emergency/providers",
   "POST /admin/v1/engine/trust",
   "POST /admin/v1/local/models",
   "POST /admin/v1/models/{id}/check",
@@ -40,6 +47,7 @@
   "connection_broken",
   "context_length_exceeded",
   "csrf",
+  "emergency_failed",
   "engine_control",
   "engine_down",
   "engine_error",
@@ -47,13 +55,16 @@
   "gateway_error",
   "internal_error",
   "invalid_admin_password",
+  "invalid_alias",
   "invalid_api_key",
   "invalid_ca",
+  "invalid_chain",
   "invalid_code",
   "invalid_id",
   "invalid_json",
   "invalid_key",
   "invalid_kind",
+  "invalid_limits",
   "invalid_model",
   "invalid_models",
   "invalid_name",
@@ -69,10 +80,12 @@
   "model_required",
   "no_code_needed",
   "no_engine",
+  "no_incident",
   "no_sign_in",
   "not_found",
   "not_local",
   "not_signed_in",
+  "provider_not_approved",
   "quota_exhausted",
   "request_too_large",
   "sign_in_failed",
@@ -80,6 +93,9 @@
   "too_many_clients",
   "tools_unsupported",
   "unknown_backend",
+  "unknown_client",
+  "unknown_grant",
+  "unknown_provider",
   "upstream_down",
   "upstream_error"
  ],
@@ -146,7 +162,15 @@
   "client-key-revoke",
   "client-keys",
   "status",
-  "health"
+  "health",
+  "emergency-status",
+  "emergency-provider",
+  "emergency-provider-remove",
+  "emergency-grant",
+  "emergency-revoke",
+  "emergency-approve",
+  "emergency-on",
+  "emergency-off"
  ],
  "control_api": [
   "DELETE /control/v1/models/{id}",
@@ -563,6 +587,18 @@
     "client-key-revoke": [
      "gateway",
      "client-key-revoke"
+    ],
+    "emergency-status": [
+     "gateway",
+     "emergency-status"
+    ],
+    "emergency-on": [
+     "gateway",
+     "emergency-on"
+    ],
+    "emergency-off": [
+     "gateway",
+     "emergency-off"
     ]
    },
    "services": {
@@ -714,6 +750,18 @@
     "client-key-revoke": [
      "gateway",
      "client-key-revoke"
+    ],
+    "emergency-status": [
+     "gateway",
+     "emergency-status"
+    ],
+    "emergency-on": [
+     "gateway",
+     "emergency-on"
+    ],
+    "emergency-off": [
+     "gateway",
+     "emergency-off"
     ]
    },
    "services": {
@@ -834,6 +882,18 @@
     "client-key-revoke": [
      "gateway",
      "client-key-revoke"
+    ],
+    "emergency-status": [
+     "gateway",
+     "emergency-status"
+    ],
+    "emergency-on": [
+     "gateway",
+     "emergency-on"
+    ],
+    "emergency-off": [
+     "gateway",
+     "emergency-off"
     ]
    },
    "services": {

@@ -8,6 +8,10 @@ Model API (a client's key, `Authorization: Bearer KEY`: the shared key of the se
     POST /v1/chat/completions                        an answer, routed by the model id or
                                                      alias; `X-Model-Resolved` names the model
 
+While the engine is down, a client with a grant of the emergency path may be answered
+by a provider the administrator approved (gateway/emergency.py); such answers carry
+`X-Fallback: emergency`.
+
 Management API (the admin password as a Bearer token, or the page's session): under
 /admin/v1/, described in gateway/openapi.json (served at /admin/v1/openapi.json).
 A client's key opens nothing there, and the admin password nothing under /v1/.
@@ -34,6 +38,7 @@ from gateway.catalog import TIERS, Catalog
 from gateway.clients import Client, Clients
 from gateway.cloud import PRESETS, Connections
 from gateway.common import CLASSES, ERRORS, GatewayError, Model, Relay, Source, chunks, log, within
+from gateway.emergency import Emergency
 from gateway.local import Engine
 from gateway.settings import Settings
 from gateway.subscription import KINDS, SLUG, Backend
@@ -61,6 +66,7 @@ class Gateway:
         self.clients = Clients(settings)
         self.catalog = Catalog(settings.state)
         self.limits: dict[str, dict[str, Any]] = {}  # source: the last limit it reported
+        self.emergency = Emergency(self)
 
     def sources(self) -> list[Source]:
         found: list[Source] = [self.engine] if self.engine else []
@@ -171,6 +177,8 @@ class Gateway:
     def status(self) -> dict[str, Any]:
         return {
             "version": inference.__version__,
+            "features": ["emergency"],
+            "emergency": self.emergency.describe(),
             "scopes": {"default": self.s.default_scope, "key": self.s.key_scope},
             "engine": self.describe(self.engine) if self.engine else None,
             "subscriptions": [self.describe(b) for b in self.backends.values()],
@@ -179,6 +187,7 @@ class Gateway:
         }
 
     def stop(self) -> None:
+        self.emergency.stop()
         for source in self.sources():
             source.stop()
 
@@ -349,16 +358,27 @@ class Handler(BaseHTTPRequestHandler):
             raise GatewayError(400, "name a model, as GET /v1/models lists them", "model_required")
         if not isinstance(body.get("messages"), list) or not body["messages"]:
             raise GatewayError(400, "messages must be a non-empty list", "messages_required")
+        if grant := self.gateway.emergency.applies(who.name, model):
+            return self._emergency(body, who, model, grant)
         source, slug, resolved = self.gateway.resolve(model)
         if not within(source.cls, who.scope):
             raise GatewayError(403, f"this key may use models up to the class {who.scope}; "
                                     f"{resolved} is {source.cls}", "model_not_allowed")  # fmt: skip
         answer = self.gateway.answer(source, slug, body, time.monotonic() + self.gateway.s.timeout)
-        said = {"x-model-resolved": resolved}
+        return self._answer(answer, resolved, bool(body.get("stream")), {"x-model-resolved": resolved})
+
+    def _emergency(self, body: dict[str, Any], who: Client, model: str, grant: dict[str, Any]) -> int:
+        """Only the header that marks the data is read from the client; where the request
+        goes is the grant's alone."""
+        found = self.gateway.emergency.serve(who.name, model, grant, body, self.headers.get_all("x-data-class") or [],
+                                             time.monotonic() + self.gateway.s.timeout)  # fmt: skip
+        return self._answer(found.found, found.model, found.stream, found.headers)
+
+    def _answer(self, answer: dict[str, Any] | Relay, resolved: str, stream: bool, said: dict[str, str]) -> int:
         if isinstance(answer, Relay):
             return self._relay(answer, resolved, said)
         answer["model"] = resolved
-        if body.get("stream"):
+        if stream:
             data = chunks(answer)
             self._headers(200, "text/event-stream", len(data), said)
             self.wfile.write(data)
@@ -472,8 +492,22 @@ class Handler(BaseHTTPRequestHandler):
             found = g.clients.describe()
         elif (method, path) == ("POST", "/clients"):
             found = g.clients.add(self._body())
+            g.emergency.revoke(found["name"])  # a new key never inherits a grant
         elif method == "DELETE" and (gone := re.fullmatch(r"/clients/([^/]+)", path)):
             found = g.clients.revoke(gone.group(1))
+            g.emergency.revoke(gone.group(1))
+        elif (method, path) == ("GET", "/emergency"):
+            found = g.emergency.describe(available=True)
+        elif (method, path) == ("POST", "/emergency"):
+            found = g.emergency.switch(self._body())
+        elif (method, path) == ("POST", "/emergency/providers"):
+            found = g.emergency.approve_provider(self._body())
+        elif (method, path) == ("POST", "/emergency/grants"):
+            found = g.emergency.grant(self._body())
+        elif method == "DELETE" and (gone := re.fullmatch(r"/emergency/grants/([a-z0-9-]+)(?:/(local:[a-z0-9._-]+))?", path)):
+            found = g.emergency.revoke(gone.group(1), gone.group(2))
+        elif (method, path) == ("POST", "/emergency/approve"):
+            found = g.emergency.approve(self._body())
         else:
             raise GatewayError(404, f"no such endpoint: {method} /admin/v1{path}", "not_found")
         self._send(200, found)

@@ -17,6 +17,16 @@ client-key-revoke NAME
                  switch that client's key off, at once and without a restart; no other
                  key is touched. A name without a key is no error
 client-keys      the clients that have a key: name, scope, creation time; never a key
+emergency-status      the emergency path: grants, approved providers, whether it is in use
+emergency-provider P  approve provider P (subscription or cloud connection) for emergencies
+emergency-provider-remove P   take that back
+emergency-grant --alias A --to MODEL [--to MODEL] [--redact] [--ask-first]
+                [--limit NAME=NUMBER] NAME
+                      while the engine is down, shareable requests of client NAME for the
+                      local model or alias A may be answered by these models, in this order
+emergency-revoke NAME     remove every grant of client NAME
+emergency-approve --alias A NAME   for a grant that asks first: yes, for this outage
+emergency-on, emergency-off    the one switch for every grant
 status           everything the management API's status says
 health           the server answers (exit code 1 if not)
 build-tools      (image build only) download, check and unpack the pinned tools
@@ -121,6 +131,37 @@ def connection(s: config.Settings, client: Client) -> dict[str, Any]:
     }
 
 
+def emergency(args: argparse.Namespace, client: Client) -> Any:
+    """The emergency path's operations, on the running server."""
+    operation, name = args.operation.removeprefix("emergency-"), args.backend or ""
+    if args.code or (operation in ("status", "on", "off")) == bool(name):
+        raise Invalid(f"{args.operation}: " + ("takes no argument" if operation in ("status", "on", "off")
+                                              else "needs one name"))  # fmt: skip
+    if operation == "status":
+        return client.call("/admin/v1/emergency")
+    if operation in ("on", "off"):
+        return client.call("/admin/v1/emergency", {"enabled": operation == "on"})
+    if not CLIENT_NAME.fullmatch(name):
+        raise Invalid(f"{args.operation}: a name is 1 to 63 small letters, digits or '-', not starting with '-'")
+    if operation.startswith("provider"):
+        return client.call("/admin/v1/emergency/providers", {"name": name, "approved": operation == "provider"})
+    if operation == "revoke":
+        return client.call(f"/admin/v1/emergency/grants/{name}", method="DELETE")
+    if not args.alias:
+        raise Invalid(f"{args.operation} needs --alias, e.g. --alias local:high")
+    if operation == "approve":
+        return client.call("/admin/v1/emergency/approve", {"client": name, "alias": args.alias})
+    limits = {}
+    for given in args.limit or []:
+        key, _, value = given.partition("=")
+        if not value.isdigit():
+            raise Invalid("--limit is NAME=NUMBER")
+        limits[key] = int(value)
+    return client.call("/admin/v1/emergency/grants", {
+        "client": name, "alias": args.alias, "chain": args.to or [], "secrets": "redact" if args.redact else "refuse",
+        "ask_first": args.ask_first, "limits": limits})  # fmt: skip
+
+
 class Supervisor:
     def __init__(self, s: config.Settings) -> None:
         self.s = s
@@ -151,6 +192,7 @@ class Supervisor:
             except GatewayError as exc:
                 log(f"gateway: {exc.message}")
         server = serve(gateway, str(store.cert), str(store.key))
+        gateway.emergency.start()
         signal.signal(signal.SIGTERM, lambda *_: self.stopping.set())
         signal.signal(signal.SIGINT, lambda *_: self.stopping.set())
         run_in_thread(server)
@@ -170,7 +212,9 @@ class Supervisor:
 
 
 OPERATIONS = ("run", "connection", "sign-in", "sign-in-code", "sign-in-status", "sign-out", "client-key-add",
-              "client-key-revoke", "client-keys", "status", "health", "build-tools")
+              "client-key-revoke", "client-keys", "status", "health", "build-tools", "emergency-status",
+              "emergency-provider", "emergency-provider-remove", "emergency-grant", "emergency-revoke",
+              "emergency-approve", "emergency-on", "emergency-off")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -184,6 +228,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("code", nargs="?", help="sign-in-code: the code (or address) the browser showed")
     parser.add_argument("--scope",
                         help="client-key-add: the farthest class of models the key may use (default: GATEWAY_KEY_SCOPE)")
+    parser.add_argument("--alias", help="emergency-grant, emergency-approve: the local model or alias, e.g. local:high")
+    parser.add_argument("--to", action="append", help="emergency-grant: a provider's model; repeat for a chain")
+    parser.add_argument("--redact", action="store_true", help="emergency-grant: remove recognised secrets instead of refusing")
+    parser.add_argument("--ask-first", action="store_true", help="emergency-grant: wait for a person at every outage")
+    parser.add_argument("--limit", action="append", help="emergency-grant: NAME=NUMBER, see docs/gateway.md")
     parser.add_argument("--arch", default=os.uname().machine, help="build-tools: amd64 or arm64")
     parser.add_argument("--opt", default="/opt/gateway", help="build-tools: where the tools go")
     args = parser.parse_intermixed_args(argv)  # also `client-key-add --scope S NAME`: older Pythons need this
@@ -219,6 +268,8 @@ def main(argv: list[str] | None = None) -> int:
                     made = client.call("/admin/v1/clients", {"name": args.backend, **({"scope": args.scope} if args.scope else {})})
                     print(made["key"], flush=True)  # the key, alone: it is the first line of what the action prints
                     return 0
+            elif args.operation.startswith("emergency-"):
+                result = emergency(args, client)
             elif args.operation == "client-keys":
                 result = client.call("/admin/v1/clients")
             elif args.operation == "sign-in-status":

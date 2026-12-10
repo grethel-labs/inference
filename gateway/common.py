@@ -130,8 +130,22 @@ class Errors:
     def __init__(self, size: int = 50) -> None:
         self.items: deque[dict[str, Any]] = deque(maxlen=size)
         self.lock = threading.Lock()
+        self.quiet = threading.local()
+
+    @contextmanager
+    def hushed(self) -> Iterator[None]:
+        """While open, errors of this thread are kept without their text: what a backend
+        says may repeat the request."""
+        before = getattr(self.quiet, "on", False)
+        self.quiet.on = True
+        try:
+            yield
+        finally:
+            self.quiet.on = before
 
     def add(self, where: str, message: str) -> None:
+        if getattr(self.quiet, "on", False):
+            message = "details left out: a request of the emergency path"
         with self.lock:
             self.items.appendleft({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                                    "where": where, "message": message[:400]})  # fmt: skip

@@ -367,6 +367,174 @@
       "description": "false: there was no key of that name."
      }
     }
+   },
+   "EmergencySwitch": {
+    "type": "object",
+    "properties": {
+     "enabled": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "enabled"
+    ]
+   },
+   "EmergencyProvider": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "approved": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "name"
+    ]
+   },
+   "EmergencyGrant": {
+    "type": "object",
+    "properties": {
+     "client": {
+      "type": "string"
+     },
+     "alias": {
+      "type": "string"
+     },
+     "chain": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "ceiling": {
+      "type": "string",
+      "enum": [
+       "shareable"
+      ]
+     },
+     "secrets": {
+      "type": "string",
+      "enum": [
+       "refuse",
+       "redact"
+      ]
+     },
+     "ask_first": {
+      "type": "boolean"
+     },
+     "limits": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "integer"
+      }
+     }
+    },
+    "required": [
+     "client",
+     "alias",
+     "chain"
+    ]
+   },
+   "EmergencyApproval": {
+    "type": "object",
+    "properties": {
+     "client": {
+      "type": "string"
+     },
+     "alias": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "client",
+     "alias"
+    ]
+   },
+   "EmergencyRevoked": {
+    "type": "object",
+    "properties": {
+     "client": {
+      "type": "string"
+     },
+     "revoked": {
+      "type": "boolean"
+     }
+    }
+   },
+   "Emergency": {
+    "type": "object",
+    "properties": {
+     "enabled": {
+      "type": "boolean"
+     },
+     "providers": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "grants": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
+     },
+     "engine_down": {
+      "type": "boolean"
+     },
+     "active": {
+      "type": "boolean"
+     },
+     "since": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "count": {
+      "type": "integer"
+     },
+     "by_client": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "integer"
+      }
+     },
+     "to": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "waiting": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "client": {
+         "type": "string"
+        },
+        "alias": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "last": {
+      "type": [
+       "object",
+       "null"
+      ]
+     },
+     "available": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
+     }
+    }
    }
   }
  },
@@ -1770,6 +1938,338 @@
       "session": []
      }
     ]
+   }
+  },
+  "/admin/v1/emergency": {
+   "get": {
+    "summary": "The emergency path: grants, approved providers, whether it is in use; no request content",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Emergency"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   },
+   "post": {
+    "summary": "The one switch for every grant",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Emergency"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EmergencySwitch"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/admin/v1/emergency/providers": {
+   "post": {
+    "summary": "Approve a provider for emergencies, or take that back",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Emergency"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EmergencyProvider"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/admin/v1/emergency/grants": {
+   "post": {
+    "summary": "Let one client leave for one local model or alias, along a fixed chain",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Emergency"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EmergencyGrant"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/admin/v1/emergency/grants/{name}": {
+   "delete": {
+    "summary": "Remove the client's grants",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/EmergencyRevoked"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/admin/v1/emergency/grants/{name}/{alias}": {
+   "delete": {
+    "summary": "Remove one grant of the client",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/EmergencyRevoked"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "alias",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/admin/v1/emergency/approve": {
+   "post": {
+    "summary": "For a grant that asks first: approve it for the outage that is on",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Emergency"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EmergencyApproval"
+       }
+      }
+     }
+    }
    }
   }
  }

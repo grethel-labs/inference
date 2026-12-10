@@ -77,6 +77,10 @@ The model API (`GET /v1/models`, `POST /v1/chat/completions`; `/models` and
 `/admin/v1/subscriptions/{backend}/sign-out`, `GET`/`POST /admin/v1/connections`,
 `GET /admin/v1/connections/presets`, `DELETE /admin/v1/connections/{id}`,
 `GET`/`POST /admin/v1/clients`, `DELETE /admin/v1/clients/{name}` (keys of named clients),
+`GET`/`POST /admin/v1/emergency`, `POST /admin/v1/emergency/providers`,
+`POST /admin/v1/emergency/grants`, `DELETE /admin/v1/emergency/grants/{name}`,
+`DELETE /admin/v1/emergency/grants/{name}/{alias}`, `POST /admin/v1/emergency/approve`
+([the emergency path](gateway.md#the-emergency-path)),
 `POST`/`DELETE /admin/v1/session`, `GET /admin/v1/openapi.json`.
 
 Each route takes exactly one kind of credential: `/v1/` a client's key (the shared
@@ -110,6 +114,14 @@ with the HTTP status. The message says what to do; the `code` is stable:
 | `invalid_settings`, `invalid_id`, `invalid_kind`, `invalid_url`, `invalid_key`, `invalid_ca`, `invalid_models`, `invalid_code`, `no_code_needed` | 400 | a management request with a wrong field |
 | `no_sign_in` | 409 | a code was sent while no Google sign-in waits for one |
 | `internal_error`, `gateway_error` | 500, other | the gateway failed; its log says why |
+| `emergency_not_shareable`, `emergency_waiting`, `emergency_off` | 503 | emergency path: the request is not marked `X-Data-Class: shareable`; a person has to approve this outage; it was switched off |
+| `emergency_content_refused`, `emergency_secret_found` | 422 | tools, files or an unknown field; something that looks like a password, key or token |
+| `emergency_too_large` | 413 | larger than the grant lets out |
+| `emergency_budget` | 429 | the key's requests, tokens or time are used up |
+| `emergency_failed` | 502 | no provider of the chain answered |
+| `invalid_alias`, `invalid_chain`, `invalid_limits`, `provider_not_approved` | 400 | a grant with a wrong field, or a provider nobody approved |
+| `unknown_client`, `unknown_provider`, `unknown_grant` | 404 | no such client key, provider or grant |
+| `no_incident` | 409 | nothing to approve: the engine answers |
 
 **Fields** of `GET /v1/models`: OpenAI's `id`, `object`, `created`, `owned_by`, then
 `class`, `backend`, `tools`, `available`, `context_tokens`, `loaded`, `size_bytes`,
@@ -138,6 +150,10 @@ done, 1 failed (also unhealthy, or an upgrade that went back), 2 invalid configu
   options may come before the name, and `--` ends them), `client-key-revoke NAME`, `client-keys`,
   `sign-in BACKEND`, `sign-in-code gemini CODE`, `sign-in-status`, `sign-out BACKEND`,
   `status`, `health`. `BACKEND` is `codex`, `gemini` or `ollama`.
+  The emergency path: `emergency-status`, `emergency-provider NAME`,
+  `emergency-provider-remove NAME`, `emergency-grant --alias A --to MODEL [--to MODEL]
+  [--redact] [--ask-first] [--limit NAME=NUMBER] NAME`, `emergency-revoke NAME`,
+  `emergency-approve --alias A NAME`, `emergency-on`, `emergency-off`.
 
 `build-engine`, `build-scanner` and `build-tools` run while an image is built; they are
 not part of the interface.
@@ -213,7 +229,7 @@ the action ids, the services' ports and volume paths.
 | Manifest (id) | Settings | Actions |
 | --- | --- | --- |
 | `adapter.yaml`, `adapter-vulkan.yaml` (`inference`, `inference-vulkan`) | `model`, `names`, `context`, `malware_scan`, `api_key` | `connection` |
-| `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama`, `client-key-add`, `client-key-revoke` |
+| `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama`, `client-key-add`, `client-key-revoke`, `emergency-status`, `emergency-on`, `emergency-off` |
 | `inference-gateway-remote.yaml` (`inference-gateway-remote`) | `names`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key` | as above |
 
 The model ids a setting offers as options (`qwen3.5-4b`, `qwen3-0.6b`) stay in the model

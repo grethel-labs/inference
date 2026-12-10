@@ -200,6 +200,19 @@ actions:
     help: Takes the client's name as its argument. The key is refused from the next request on, with no restart; no other key is touched. A name without a key is no error.
     service: gateway
     command: [gateway, client-key-revoke]
+  - id: emergency-status
+    label: Show the emergency path
+    help: Whether it is on, which applications may use it, which providers are approved and whether it is in use now.
+    service: gateway
+    command: [gateway, emergency-status]
+  - id: emergency-on
+    label: Switch the emergency path on
+    service: gateway
+    command: [gateway, emergency-on]
+  - id: emergency-off
+    label: Switch the emergency path off for every application
+    service: gateway
+    command: [gateway, emergency-off]
 update: patch
 architectures: [amd64, arm64]
 notes:

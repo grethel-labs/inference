@@ -67,6 +67,9 @@ class Engine(Base):
     KEY = "e" * 40
 
     def ok(self) -> bool:
+        if self.server.state.get("down"):  # switched off by a test: everything fails
+            self.send(503, {"error": {"message": "down"}})
+            return False
         if self.headers.get("authorization") != f"Bearer {self.KEY}":
             self.send(401, {"error": {"message": "Invalid API Key"}})
             return False
@@ -124,6 +127,10 @@ class Engine(Base):
             models[body["model"]] = "loaded" if self.path == "/models/load" else "unloaded"
             return self.send(200, {"success": True})
         if self.path == "/v1/chat/completions":
+            if (stall := self.server.state.get("stall")) is not None:
+                stall.wait(30)
+            if code := self.server.state.get("chat"):
+                return self.send(code, {"error": {"message": "overloaded"}})
             if body["model"] not in models:
                 return self.send(400, {"error": {"message": "model not found"}})
             if body.get("stream"):
@@ -177,6 +184,8 @@ class Provider(Base):
         self.record(body)
         if not self.authorised():
             return
+        if failure := self.server.state.get("fail"):
+            return self.send(*failure)
         if self.path == "/v1/chat/completions":
             if body.get("temperature") == 99:
                 return self.send(400, {"error": {"message": "bad request from provider"}})
