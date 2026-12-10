@@ -11,12 +11,14 @@ own offline switch.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -67,6 +69,7 @@ class Settings:
     go_back: bool
     start_seconds: int
     control_port: int | None = None  # the control API (inference/control.py); off unless set
+    control_clients: bool = False  # clients' keys may use the control API too
     malware_scan: bool | None = None  # INFERENCE_MALWARE_SCAN; None: as a mounted configuration says
     table: Path = table.TABLE  # the model table; another one for tests or an own list
 
@@ -118,7 +121,7 @@ def settings(env: dict[str, str]) -> Settings:
     devices = env.get("INFERENCE_VULKAN_DEVICES", "")
     if devices and not re.fullmatch(r"[0-9](,[0-9])*", devices):
         raise Invalid("INFERENCE_VULKAN_DEVICES: device numbers separated by commas, e.g. 0")
-    for switch in ("INFERENCE_PRUNE", "INFERENCE_GO_BACK"):
+    for switch in ("INFERENCE_PRUNE", "INFERENCE_GO_BACK", "INFERENCE_CONTROL_CLIENTS"):
         if env.get(switch, "0") not in ("0", "1"):
             raise Invalid(f"{switch} is 0 or 1")
     port = _number(env, "INFERENCE_PORT", PORT, 1024, 65535)
@@ -149,6 +152,7 @@ def settings(env: dict[str, str]) -> Settings:
         go_back=env.get("INFERENCE_GO_BACK", "1") == "1",
         start_seconds=start,
         control_port=control_port,
+        control_clients=env.get("INFERENCE_CONTROL_CLIENTS", "0") == "1",
         malware_scan=None if scan == "" else scan == "on",
         table=Path(env.get("INFERENCE_TABLE") or table.TABLE),
     )
@@ -296,6 +300,7 @@ class Supervisor:
         self.serving = False
         self.signed = -60.0  # when it was last looked whether freshclam is due (monotonic)
         self.signing: threading.Thread | None = None
+        self.loaded_keys = b""  # the keys llama-server was started with
 
     # -- preparing ---------------------------------------------------------------
 
@@ -336,6 +341,9 @@ class Supervisor:
 
     def start(self, given: Settings, config: Config) -> None:
         store = self.tls()
+        self.loaded_keys = self.keys_now()
+        # In the state volume: a command in another container waits for it.
+        files.write(taken(self.paths), hashlib.sha256(self.loaded_keys).hexdigest(), 0o600)
         argv = [
             str(self.paths.current / "llama-server"),
             *render.server_args(
@@ -346,6 +354,12 @@ class Supervisor:
         self.child = subprocess.Popen(  # noqa: S603
             argv, env=server_env(self.paths, given), cwd=str(self.paths.run), start_new_session=True
         )
+
+    def keys_now(self) -> bytes:
+        try:
+            return keys.plain(self.paths.keys).read_bytes()
+        except OSError:
+            return b""
 
     def stop(self) -> None:
         child, self.child = self.child, None
@@ -445,7 +459,11 @@ class Supervisor:
         own = control.Control(self.paths, table.load(given.table), given.models, gpu, given.config_file is not None,
                               changed, scanner_of(config, self.paths))  # fmt: skip
         store = self.tls()
-        server = control.ControlServer((given.host, given.control_port), own, given.api_key, store.cert, store.key)
+        def clients() -> list[str]:
+            return [v for name, v in keys.read(self.paths.keys).items() if name != keys.OWN]
+
+        server = control.ControlServer((given.host, given.control_port), own, given.api_key, store.cert, store.key,
+                                       clients if given.control_clients else list)  # fmt: skip
         control.start(server)
         return server
 
@@ -526,6 +544,10 @@ class Supervisor:
                     self.serving = True
                     files.say(f"serving {', '.join(m.id for m in running.models)} on port {running.port}")
             self.signatures(running)
+            # A command in another container (it cannot signal this process) added or
+            # revoked a key: llama-server reads them at its start only.
+            if self.wanted is None and self.keys_now() != self.loaded_keys:
+                self.wanted = "reload"
             due = time.monotonic() - checked > RENEW_CHECK_SECONDS
             if self.wanted == "reload" or due:
                 reload, self.wanted, checked = self.wanted == "reload", None, time.monotonic()
@@ -659,7 +681,56 @@ def certificate(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     return manage.certificate(config, args)
 
 
+KEY_SECONDS = 30  # how long a command waits for the server to be restarted with its keys
+
+
+def taken(paths: ContainerPaths) -> Path:
+    """Which keys the server was last started with, as a digest."""
+    return paths.etc / "api-keys.taken"
+
+
+def _wait_taken(paths: ContainerPaths) -> bool:
+    """Whether the running server was restarted with the keys as they are now. It runs in
+    another container, so it looks at the keys itself; this only waits for what it says."""
+    wanted = hashlib.sha256(keys.plain(paths.keys).read_bytes()).hexdigest()
+    end = time.monotonic() + KEY_SECONDS
+    while taken(paths).exists():
+        if taken(paths).read_text() == wanted:
+            return True
+        if time.monotonic() > end:
+            break
+        time.sleep(0.2)
+    return False
+
+
+def client_key_add(config: Config, args: argparse.Namespace) -> dict[str, Any]:
+    """A key for one client of an orchestrator, written once, alone, to standard output:
+    that line is the interface, so the key is in no report. The server is restarted with
+    it: answers in progress end."""
+    if not args.name:
+        raise ValueError("client-key-add needs the client's name")
+    value = keys.add(args.paths.keys, args.name)
+    _wait_taken(args.paths)
+    os.write(sys.stdout.fileno(), f"{value}\n".encode())
+    return {"result": "added", "client": args.name}
+
+
+def client_key_revoke(config: Config, args: argparse.Namespace) -> dict[str, Any]:
+    """Switch off a client's key. A name without a key is no error."""
+    if not args.name:
+        raise ValueError("client-key-revoke needs the client's name")
+    if args.name == keys.OWN:
+        raise ValueError("the service's own key stays")
+    if args.name in keys.read(args.paths.keys):
+        keys.revoke(args.paths.keys, args.name)
+        if not _wait_taken(args.paths) and taken(args.paths).exists():
+            raise RuntimeError("the server was not restarted yet; the key works until it is: run this again")
+    return {"result": "revoked", "client": args.name}
+
+
 OPERATIONS = {
+    "client-key-add": client_key_add,
+    "client-key-revoke": client_key_revoke,
     "validate": manage.validate,
     "fetch": fetch,
     "status": status,

@@ -214,7 +214,48 @@ class GatewayAdapterTest(unittest.TestCase):
             else:
                 self.assertNotIn("malware_scan", settings)
                 self.assertNotIn("database.clamav.net", hosts)
-                self.assertNotIn("local", settings["default_scope"]["options"])
+                # Local models only from engines of the fleet (EngineAdapterTest).
+                self.assertEqual(settings["default_scope"]["default"], "cloud")
+
+
+ENGINES = {"inference-engine.yaml": False, "inference-engine-vulkan.yaml": True}
+
+
+@unittest.skipIf(yaml is None and not os.environ.get("CI"), "needs PyYAML and jsonschema (tests/requirements.txt)")
+class EngineAdapterTest(unittest.TestCase):
+    """An engine as a service of its own, and the gateway that is given every engine."""
+
+    def setUp(self):
+        self.schema = json.loads((FOLDER / "adapter.schema.json").read_text())
+
+    def load(self, name):
+        found = yaml.safe_load((FOLDER / name).read_text())
+        errors = sorted(jsonschema.Draft202012Validator(self.schema).iter_errors(found), key=str)
+        self.assertEqual([e.message for e in errors], [], name)
+        return found
+
+    def test_the_engines(self):
+        for name, gpu in ENGINES.items():
+            adapter = self.load(name)
+            self.assertEqual((adapter["provides"], adapter["id"]), (["ai-engine"], name.removesuffix(".yaml")))
+            service = adapter["services"][0]
+            # The API first, the control API second: OpsTend reads them in this order.
+            self.assertEqual([(p["container"], p["exposure"]) for p in service["ports"]], [(9444, "lan"), (9446, "lan")])
+            env = {e["name"]: e["value"] for e in service["env"]}
+            self.assertEqual(env["INFERENCE_CONTROL_PORT"], "9446")
+            commands = {a["id"]: a["command"] for a in adapter["actions"]}
+            for action in ("client-key-add", "client-key-revoke"):
+                self.assertEqual(commands[action], ["inference", action])
+                self.assertIn(action, container.OPERATIONS)
+            self.assertEqual(commands["connection"][:2], ["inference", "connect"])
+            clients = next(s for s in adapter["settings"] if s["env"] == "INFERENCE_CONTROL_CLIENTS")
+            self.assertEqual(clients["default"], "0")
+            self.assertEqual(bool(adapter.get("devices")), gpu)
+            self.assertEqual(adapter["network"]["egress_hosts"], ["huggingface.co", "*.hf.co", "database.clamav.net"])
+
+    def test_the_gateway_uses_every_engine(self):
+        adapter = self.load("inference-gateway-remote.yaml")
+        self.assertEqual(adapter["uses"], [{"slot": "ai-engine", "required": False, "many": True, "service": "gateway"}])
 
 
 if __name__ == "__main__":

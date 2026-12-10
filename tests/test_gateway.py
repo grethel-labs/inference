@@ -170,7 +170,7 @@ class Settings(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "must differ"):
             settings.load({**self.base, "GATEWAY_ADMIN_PASSWORD": KEY})
         s = settings.load(self.base)
-        self.assertEqual((s.port, s.default_scope, s.key_scope, s.engine_url), (9445, "local", "cloud", ""))
+        self.assertEqual((s.port, s.default_scope, s.key_scope, s.engines), (9445, "local", "cloud", ()))
 
     def test_a_secret_may_come_from_a_file(self) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".key") as fh:
@@ -521,8 +521,8 @@ class Local(GatewayCase):
         self.engine.close()
         other = tls(Path(self.tmp.name) / "other")
         self.engine = servers.Fake(servers.Engine, other.cert, other.key)
-        self.b.gateway.engine.port = self.engine.port
-        self.b.gateway.engine._state = None
+        self.b.gateway.engine.members[0].port = self.engine.port
+        self.b.gateway.engine.members[0]._state = None
         status, found = self.b.chat("local:qwen3-0.6b")
         self.assertEqual((status, found["error"]["code"]), (502, "engine_untrusted"))
         self.assertEqual(self.b.ids(), [])

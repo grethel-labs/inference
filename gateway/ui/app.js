@@ -164,10 +164,21 @@ function renderModels(found) {
 // -- local downloads -----------------------------------------------------------------
 
 let polling = null;
+// With several engines, which one the model table is about ("": the first).
+let chosenEngine = "";
+const ofEngine = (path) => (chosenEngine ? `${path}?engine=${encodeURIComponent(chosenEngine)}` : path);
 
-function renderLocal(found) {
+function enginePicker(engines) {
+  if (engines.length < 2) return null;
+  const select = el("select", { onchange: (event) => { chosenEngine = event.target.value; refresh(); } },
+    engines.map((e) => el("option", { value: e.name }, e.name)));
+  select.value = chosenEngine || engines[0].name;
+  return el("label", {}, "Engine ", select);
+}
+
+function renderLocal(found, engines) {
   if (!found) {
-    $("local").replaceChildren(el("p", { class: "muted" }, "This gateway has no engine, or the engine has no control API."));
+    $("local").replaceChildren(...[enginePicker(engines), el("p", { class: "muted" }, "This gateway has no engine, or the engine has no control API.")].filter(Boolean));
     return;
   }
   const busy = found.models.some((m) => m.download && m.download.state === "downloading");
@@ -175,6 +186,7 @@ function renderLocal(found) {
   if (busy) polling = setTimeout(refresh, 3000);
   const memory = found.memory_mb ? `${Math.round(found.memory_mb / 1024)} GB memory` : "memory unknown";
   $("local").replaceChildren(
+    ...[enginePicker(engines)].filter(Boolean),
     el("p", {}, `The engine has ${memory}${found.gpu ? " and a GPU" : ""}.`),
     malwareScan(found.malware_scan),
     el("div", { class: "wrap" }, el("table", {},
@@ -187,8 +199,8 @@ function renderLocal(found) {
         if (d.state === "failed") state = el("span", { class: "bad" }, `failed: ${d.error}`);
         const action = m.offered
           ? (m.fixed ? el("span", { class: "muted" }, "set by the configuration")
-            : el("button", { type: "button", onclick: () => act(`Remove ${m.id}`, () => call("DELETE", `/local/models/${encodeURIComponent(m.id)}`)) }, "Remove"))
-          : el("button", { type: "button", disabled: d.state === "downloading", onclick: () => act(`Download ${m.id}`, () => call("POST", "/local/models", { id: m.id })) }, "Download");
+            : el("button", { type: "button", onclick: () => act(`Remove ${m.id}`, () => call("DELETE", ofEngine(`/local/models/${encodeURIComponent(m.id)}`))) }, "Remove"))
+          : el("button", { type: "button", disabled: d.state === "downloading", onclick: () => act(`Download ${m.id}`, () => call("POST", ofEngine("/local/models"), { id: m.id })) }, "Download");
         return el("tr", {},
           el("th", { scope: "row" }, el("code", {}, m.id), m.name ? el("div", { class: "hint" }, m.name) : null),
           el("td", { class: "num" }, `${(m.size_bytes / 1e9).toFixed(1)} GB`),
@@ -252,7 +264,7 @@ let templatesLoaded = false;
 
 async function fillTemplates() {
   if (templatesLoaded) return;
-  const found = await call("GET", "/local/templates").catch(() => null);
+  const found = await call("GET", ofEngine("/local/templates")).catch(() => null);
   if (!found) return;
   templatesLoaded = true;
   $("h-template").replaceChildren(...found.templates.map((t) => el("option", { value: t.name }, `${t.name}: ${t.for}`)));
@@ -265,7 +277,7 @@ $("hub-form").addEventListener("submit", async (event) => {
   const body = { repository: $("h-repo").value.trim(), file: $("h-file").value.trim(), template: $("h-template").value };
   if ($("h-rev").value.trim()) body.revision = $("h-rev").value.trim();
   if ($("h-id").value.trim()) body.id = $("h-id").value.trim();
-  const done = await act(`Check and download ${body.file}`, () => call("POST", "/local/models", body));
+  const done = await act(`Check and download ${body.file}`, () => call("POST", ofEngine("/local/models"), body));
   if (done) form.reset();
 });
 
@@ -351,6 +363,7 @@ function renderHealth(status, errors) {
   $("health").replaceChildren(...[
     el("p", {}, engine ? (engine.ready ? el("span", { class: "good" }, "The engine answers.") : el("span", { class: "bad" }, `The engine does not answer: ${engine.error || ""}`)) : "No local engine."),
     engine && !engine.ready && /certificate/.test(engine.error || "") ? el("button", { type: "button", onclick: () => act("Trust the engine again", () => call("POST", "/engine/trust")) }, "Trust the engine's new certificate") : null,
+    engine && engine.engines.length > 1 ? el("ul", {}, engine.engines.map((e) => el("li", { class: e.ready ? "good" : "bad" }, `${e.name}: ${e.ready ? "answers" : `does not answer: ${e.error || ""}`}`))) : null,
     el("p", {}, `Scopes: the model API lists ${status.scopes.default} unless asked; the client key reaches ${status.scopes.key}.`),
   ].filter(Boolean));
   $("errors").replaceChildren(errors.length ? el("div", { class: "wrap" }, el("table", {},
@@ -379,12 +392,12 @@ async function refresh() {
     call("GET", "/subscriptions"),
     call("GET", "/connections"),
     call("GET", "/errors"),
-    status.engine ? call("GET", "/local/models").catch(() => null) : Promise.resolve(null),
+    status.engine ? call("GET", ofEngine("/local/models")).catch(() => null) : Promise.resolve(null),
     presets.length ? Promise.resolve(null) : call("GET", "/connections/presets"),
   ]);
   if (found) { presets = found.presets; fillPresets(); }
   renderModels(models);
-  renderLocal(local);
+  renderLocal(local, status.engine ? status.engine.engines : []);
   if (local && !local.fixed) fillTemplates();
   renderSubs(subs.subscriptions);
   renderCloud(connections.connections);

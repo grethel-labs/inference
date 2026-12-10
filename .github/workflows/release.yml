@@ -219,7 +219,8 @@ jobs:
           echo "signatures, SBOM attestations and provenance verify"
       - name: Adapter manifests with this release's images
         run: |
-          for pair in "adapter.yaml:$VERSION@$CPU" "adapter-vulkan.yaml:$VERSION-vulkan@$VULKAN"; do
+          for pair in "adapter.yaml:$VERSION@$CPU" "adapter-vulkan.yaml:$VERSION-vulkan@$VULKAN" \
+                      "inference-engine.yaml:$VERSION@$CPU" "inference-engine-vulkan.yaml:$VERSION-vulkan@$VULKAN"; do
             file=${pair%%:*}; ref=${pair#*:}
             sed -E "s|^( *image: $IMAGE):.*|\1:$ref|; s|^version: .*|version: \"$VERSION\"|" "integration/opstend/$file" > "out/opstend-$file"
             grep -q "image: $IMAGE:$ref" "out/opstend-$file"

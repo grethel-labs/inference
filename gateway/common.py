@@ -122,6 +122,7 @@ class Relay:
     status: int
     content_type: str
     stream: Any
+    engine: str = ""  # which engine answered, for a local model
 
 
 class Errors:

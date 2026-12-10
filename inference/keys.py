@@ -12,7 +12,7 @@ import re
 import secrets
 from pathlib import Path
 
-NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
+NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
 # A key somebody else made (an orchestrator's secret): long enough, and nothing that
 # could break a line or a header.
 GIVEN = re.compile(r"[A-Za-z0-9._~+/=-]{32,256}")

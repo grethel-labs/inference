@@ -10,6 +10,8 @@ bench      measure speed and tool calling of every model (or --model ID)
 models     list models; --load ID or --unload ID
 key        add, list or revoke API keys: --add NAME, --revoke NAME, --list
 connect    address, certificate authority, models; with --client NAME also that key
+client-key-add NAME     a key for one client, printed alone on the first line
+client-key-revoke NAME  switch that key off
 certificate  show it; --renew, --new-authority
 backup     keys and certificates to --to FILE (or - for standard output)
 restore    keys and certificates from --from FILE (or - for standard input)
@@ -37,6 +39,7 @@ from inference.config import Invalid  # noqa: E402
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("operation", nargs="?", default="run", choices=("run", "build-engine", "build-scanner", *container.OPERATIONS))
+    parser.add_argument("name", nargs="?", help="client-key-add, client-key-revoke: the client")
     parser.add_argument("--format", choices=("human", "json"), default="human")
     parser.add_argument("--model", help="bench: only this model")
     parser.add_argument("--load", help="models: load this one")
@@ -52,7 +55,7 @@ def main() -> int:
     parser.add_argument("--from", dest="source", help="restore: the file to read, or -")
     parser.add_argument("--backend", default="cpu", help="build-engine: cpu or vulkan")
     parser.add_argument("--arch", default=os.uname().machine, help="build-engine, build-scanner: x64 or arm64")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
     env = dict(os.environ)
     if args.operation == "run":
         return container.Supervisor(env).run()
@@ -77,6 +80,8 @@ def main() -> int:
         detail = getattr(exc, "stderr", "") or ""
         result.update(result="failed", error=f"{exc} {detail.strip()[:300]}".strip())
         code = 1
+    if args.operation == "client-key-add" and code == 0:
+        return 0  # the key, alone, is what it has written
     # A backup written to standard output must be the only thing there.
     out = sys.stderr if args.operation == "backup" and args.to == "-" else sys.stdout
     if args.format == "json":

@@ -39,7 +39,7 @@ from gateway.clients import Client, Clients
 from gateway.cloud import PRESETS, Connections
 from gateway.common import CLASSES, ERRORS, GatewayError, Model, Relay, Source, chunks, log, within
 from gateway.emergency import Emergency
-from gateway.local import Engine
+from gateway.local import Engines
 from gateway.settings import Settings
 from gateway.subscription import KINDS, SLUG, Backend
 
@@ -47,8 +47,9 @@ BODY_MAX = 8 * 1024 * 1024
 UI = Path(__file__).resolve().parent / "ui"
 OPENAPI = Path(__file__).resolve().parent / "openapi.json"
 SESSION_SECONDS = 12 * 3600
-NO_ENGINE = ("this gateway has no engine: local models need GATEWAY_ENGINE_URL and GATEWAY_ENGINE_KEY "
-             "(the adapters inference-gateway and inference-gateway-vulkan set them)")
+NO_ENGINE = ("this gateway has no engine: local models need one of the adapters inference-gateway and "
+             "inference-gateway-vulkan, or an engine that OpsTend connects (GATEWAY_ENGINE_URL or "
+             "OPSTEND_AI_ENGINE_1_URL)")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".json": "application/json"}  # fmt: skip
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
@@ -60,7 +61,7 @@ class Gateway:
 
     def __init__(self, settings: Settings) -> None:
         self.s = settings
-        self.engine = Engine(settings) if settings.engine_url else None
+        self.engine = Engines(settings) if settings.engines else None
         self.backends: dict[str, Backend] = {name: KINDS[name](settings) for name in settings.backends}
         self.connections = Connections(settings)
         self.clients = Clients(settings)
@@ -365,7 +366,8 @@ class Handler(BaseHTTPRequestHandler):
             raise GatewayError(403, f"this key may use models up to the class {who.scope}; "
                                     f"{resolved} is {source.cls}", "model_not_allowed")  # fmt: skip
         answer = self.gateway.answer(source, slug, body, time.monotonic() + self.gateway.s.timeout)
-        return self._answer(answer, resolved, bool(body.get("stream")), {"x-model-resolved": resolved})
+        said = {"x-model-resolved": resolved, **({"x-engine": answer.engine} if isinstance(answer, Relay) and answer.engine else {})}
+        return self._answer(answer, resolved, bool(body.get("stream")), said)
 
     def _emergency(self, body: dict[str, Any], who: Client, model: str, grant: dict[str, Any]) -> int:
         """Only the header that marks the data is read from the client; where the request
@@ -437,17 +439,18 @@ class Handler(BaseHTTPRequestHandler):
             found = g.check(checked.group(1))
         elif method == "POST" and (switch := re.fullmatch(r"/models/(.+)/(load|unload)", path)):
             source, slug, _ = g.resolve(switch.group(1))
-            if not isinstance(source, Engine) or not slug:
+            if not isinstance(source, Engines) or not slug:
                 raise GatewayError(400, "only local models are loaded and unloaded; others need no switching",
                                    "not_local")  # fmt: skip
             found = source.switch(slug, switch.group(2) == "load")
         elif path in ("/local/models", "/local/templates") or path.startswith("/local/models/"):
             if g.engine is None:
                 raise GatewayError(404, NO_ENGINE, "no_engine")
+            which = (query.get("engine") or [""])[0] or None
             if (method, path) == ("GET", "/local/models"):
-                found = g.engine.table()
+                found = g.engine.table(which)
             elif (method, path) == ("GET", "/local/templates"):
-                found = g.engine.control("GET", "/templates")[1]
+                found = g.engine.control("GET", "/templates", name=which)[1]
             elif (method, path) == ("POST", "/local/models"):
                 given = self._body()
                 if given.get("repository"):  # a GGUF file of Hugging Face: the engine pins and checks it
@@ -455,19 +458,20 @@ class Handler(BaseHTTPRequestHandler):
                     wanted = {k: given[k] for k in keep if k in given}
                     if isinstance(wanted.get("id"), str):
                         wanted["id"] = wanted["id"].removeprefix("local:")
-                    found = g.engine.control("POST", "/models", wanted)[1]
+                    found = g.engine.control("POST", "/models", wanted, name=which)[1]
                 else:
-                    found = g.engine.control("POST", "/models", {"id": str(given.get("id", "")).removeprefix("local:")})[1]
+                    wanted = {"id": str(given.get("id", "")).removeprefix("local:")}
+                    found = g.engine.control("POST", "/models", wanted, name=which)[1]
                 found["id"] = f"local:{found.get('id', '')}"
             elif method == "DELETE" and (gone := re.fullmatch(r"/local/models/(?:local:)?([a-z0-9][a-z0-9._-]{0,63})", path)):
-                found = g.engine.control("DELETE", f"/models/{gone.group(1)}")[1]
+                found = g.engine.control("DELETE", f"/models/{gone.group(1)}", name=which)[1]
                 found["id"] = f"local:{gone.group(1)}"
             else:
                 raise GatewayError(404, f"no such endpoint: {method} /admin/v1{path}", "not_found")
         elif (method, path) == ("POST", "/engine/trust"):
             if g.engine is None:
                 raise GatewayError(404, NO_ENGINE, "no_engine")
-            found = g.engine.trust_again()
+            found = g.engine.trust_again((query.get("engine") or [""])[0] or None)
         elif (method, path) == ("GET", "/subscriptions"):
             found = {"subscriptions": [g.describe(b) for b in g.backends.values()]}
         elif method == "POST" and (act := re.fullmatch(r"/subscriptions/([a-z]+)/(sign-in|code|sign-out)", path)):

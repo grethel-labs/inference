@@ -1,11 +1,18 @@
-"""The local class: the engine of this application (this repository's inference image,
-llama.cpp in router mode), reached over the application's internal network.
+"""The local class: one or more engines (this repository's inference image, llama.cpp
+in router mode): the one of this application, reached over its internal network, and
+engines that run as services of their own, which OpsTend connects (settings.py).
 
-The engine speaks HTTPS with an authority of its own that the gateway cannot read. The
-gateway therefore trusts the engine's certificate on first use and keeps it in its
-state (`engine.pem`). A different certificate is refused, except when the kept one is
-near its end (the engine renews it 60 days before), and can be trusted again through
-the management API after the engine's state was reset.
+An engine speaks HTTPS with an authority of its own. Where the gateway is given that
+authority, certificate and name are verified against it. The engine of the application
+is not: the gateway cannot read its authority, so it trusts its certificate on first use
+and keeps it in its state (`engine.pem`). A different certificate is refused, except
+when the kept one is near its end (the engine renews it 60 days before), and can be
+trusted again through the management API after the engine's state was reset.
+
+A model is answered by an engine that has it, one with it loaded first; when that one
+does not answer, the next. The answer's `x-engine` header names it. An engine that
+shows a certificate that does not verify is never passed over silently into another
+class: it is an error, not an outage.
 
 Model ids: `local:<id of the model table>`. The router loads a model when it is asked
 for; with `INFERENCE_MODELS_MAX=1` loading one unloads the other.
@@ -29,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from gateway.common import ERRORS, GatewayError, Lane, Model, Relay, Source, log
-from gateway.settings import Settings
+from gateway.settings import EngineAt, Settings
 from inference import certs, table
 
 
@@ -38,14 +45,18 @@ class Engine(Source):
     label = "Local engine (llama.cpp)"
     cls = "local"
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, at: EngineAt) -> None:
         self.s = settings
-        parsed = urllib.parse.urlsplit(settings.engine_url)
+        self.at = at
+        parsed = urllib.parse.urlsplit(at.url)
         self.host = parsed.hostname or ""
         self.port = parsed.port or 443
-        self.pin = settings.state / "engine.pem"
+        # Keep the existing pin for a bundled engine. Each separately wired engine
+        # must retain its own trust decision.
+        filename = "engine.pem" if at.name == "engine" else f"engine-{at.name}.pem"
+        self.pin = settings.state / filename
         self.lane = Lane(4, settings.queue + 4)
-        self.known = {m["id"]: m for m in table.load().values()} if settings.engine_url else {}
+        self.known = {m["id"]: m for m in table.load().values()}
         self.lock = threading.Lock()
         self._state: tuple[float, list[dict[str, Any]]] | None = None
         self._added: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
@@ -53,6 +64,12 @@ class Engine(Source):
     # -- the connection ------------------------------------------------------------------
 
     def _context(self) -> ssl.SSLContext:
+        if self.at.ca_file:
+            # Only the engine's own authority, and its name or address must match.
+            verified = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            verified.minimum_version = ssl.TLSVersion.TLSv1_2
+            verified.load_verify_locations(cafile=self.at.ca_file)
+            return verified
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE  # the certificate is compared with the kept one below
@@ -81,14 +98,18 @@ class Engine(Source):
                                 "was reset, trust it again: POST /admin/v1/engine/trust", "engine_untrusted")  # fmt: skip
 
     def trust_again(self) -> dict[str, Any]:
+        if self.at.ca_file:
+            return {"trusted": True}  # its authority is given; nothing is remembered
         with self.lock:
             self.pin.unlink(missing_ok=True)
         self.request("GET", "/health", timeout=15)
         return {"trusted": True}
 
     def connect(self, timeout: float, port: int | None = None) -> http.client.HTTPSConnection:
-        connection = http.client.HTTPSConnection(self.host, port or self.port, timeout=timeout, context=self._context())
+        connection = None
         try:
+            connection = http.client.HTTPSConnection(
+                self.host, port or self.port, timeout=timeout, context=self._context())  # fmt: skip
             for attempt in range(3):  # a container network's name server sometimes misses one lookup
                 try:
                     connection.connect()
@@ -98,15 +119,23 @@ class Engine(Source):
                         raise
                     time.sleep(0.5)
             assert connection.sock is not None
-            shown = connection.sock.getpeercert(binary_form=True)
-            if not shown:
-                raise GatewayError(502, "the engine showed no certificate", "engine_untrusted")
-            self._check(shown)
+            if not self.at.ca_file:
+                shown = connection.sock.getpeercert(binary_form=True)
+                if not shown:
+                    raise GatewayError(502, "the engine showed no certificate", "engine_untrusted")
+                self._check(shown)
+        except ssl.SSLCertVerificationError as exc:
+            if connection:
+                connection.close()
+            raise GatewayError(502, f"the certificate of the engine {self.at.name} does not verify against its "
+                                    f"authority: {exc.verify_message}", "engine_untrusted") from exc  # fmt: skip
         except (OSError, ssl.SSLError) as exc:
-            connection.close()
-            raise GatewayError(502, f"the engine does not answer at {self.s.engine_url}: {exc}", "engine_down") from exc
+            if connection:
+                connection.close()
+            raise GatewayError(502, f"the engine does not answer at {self.at.url}: {exc}", "engine_down") from exc
         except GatewayError:
-            connection.close()
+            if connection:
+                connection.close()
             raise
         return connection
 
@@ -115,7 +144,7 @@ class Engine(Source):
         connection = self.connect(timeout, port)
         try:
             connection.request(method, path, body=json.dumps(body).encode() if body is not None else None,
-                               headers={"authorization": f"Bearer {self.s.engine_key}",
+                               headers={"authorization": f"Bearer {self.at.key}",
                                         "content-type": "application/json"})  # fmt: skip
             return connection.getresponse()
         except (OSError, http.client.HTTPException) as exc:
@@ -137,7 +166,9 @@ class Engine(Source):
 
     def control(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
         """The engine's control API: status and answer as it gave them."""
-        answer = self.open(method, "/control/v1" + path, body, timeout=30, port=self.s.engine_control)
+        if self.at.control is None:
+            raise GatewayError(404, f"the engine {self.at.name} has no control API", "engine_control")
+        answer = self.open(method, "/control/v1" + path, body, timeout=30, port=self.at.control)
         with answer:
             data = answer.read()
         try:
@@ -193,9 +224,18 @@ class Engine(Source):
         self._state = (time.monotonic(), found)
         return found
 
+    def answers(self, timeout: float) -> bool:
+        """The engine's own health: reachable and not failing. A certificate that does not
+        match is not taken for an outage (somebody may stand in between)."""
+        try:
+            answer = self.open("GET", "/health", timeout=timeout)
+            with answer:
+                answer.read()
+        except GatewayError as exc:
+            return exc.code != "engine_down"
+        return answer.status < 500
+
     def ready(self) -> bool:
-        if not self.s.engine_url:
-            return False
         try:
             self.states()
             return True
@@ -204,8 +244,8 @@ class Engine(Source):
 
     def describe(self) -> dict[str, Any]:
         found = super().describe()
-        found["url"] = self.s.engine_url
-        if self.s.engine_url and not found["ready"]:
+        found["url"] = self.at.url
+        if not found["ready"]:
             try:
                 self.states(fresh=True)
             except GatewayError as exc:
@@ -232,7 +272,7 @@ class Engine(Source):
                                timeout=max(1.0, deadline - time.monotonic()))  # fmt: skip
             if answer.status >= 500:
                 ERRORS.add("engine", f"chat answered {answer.status}")
-            return Relay(answer.status, answer.getheader("content-type") or "application/json", answer)
+            return Relay(answer.status, answer.getheader("content-type") or "application/json", answer, self.at.name)
 
     def switch(self, slug: str, load: bool) -> dict[str, Any]:
         """Load or unload a model of the engine. Loading one the engine has not got is an
@@ -247,3 +287,115 @@ class Engine(Source):
         self._state = None
         return {"id": f"local:{slug}", "state": dict((str(e.get("id")), (e.get("status") or {}).get("value"))
                                                      for e in self.states(fresh=True)).get(slug)}  # fmt: skip
+
+
+class Engines(Source):
+    """Every engine of the gateway as the one source `local`."""
+
+    name = "engine"
+    label = "Local engine (llama.cpp)"
+    cls = "local"
+
+    def __init__(self, settings: Settings) -> None:
+        self.members = [Engine(settings, at) for at in settings.engines]
+
+    def member(self, name: str | None) -> Engine:
+        """The engine of that name; without a name, the first."""
+        if not name:
+            return self.members[0]
+        for engine in self.members:
+            if engine.at.name == name:
+                return engine
+        raise GatewayError(404, f"no engine {name!r}; there are: {', '.join(e.at.name for e in self.members)}",
+                           "unknown_engine")  # fmt: skip
+
+    def _each(self, fresh: bool) -> list[tuple[Engine, dict[str, str | None]]]:
+        """Every engine that answers, with the load state of its models. Raises what the
+        first one said when none answers."""
+        found: list[tuple[Engine, dict[str, str | None]]] = []
+        failed: GatewayError | None = None
+        for engine in self.members:
+            try:
+                states = engine.states(fresh)
+            except GatewayError as exc:
+                failed = failed or exc
+                continue
+            found.append((engine, {str(e.get("id")): (e.get("status") or {}).get("value") for e in states}))
+        if not found and failed:
+            raise failed
+        return found
+
+    def states(self, fresh: bool = False) -> list[dict[str, Any]]:
+        merged: dict[str, str | None] = {}
+        for _, models in self._each(fresh):
+            for mid, state in models.items():
+                if mid not in merged or state == "loaded":
+                    merged[mid] = state
+        return [{"id": mid, "status": {"value": state}} for mid, state in merged.items()]
+
+    def holders(self, slug: str, fresh: bool = False) -> list[Engine]:
+        """The engines that answer and have the model, those with it loaded first."""
+        have = [(models[slug] != "loaded", n, engine) for n, (engine, models) in enumerate(self._each(fresh))
+                if slug in models]  # fmt: skip
+        return [engine for *_, engine in sorted(have, key=lambda x: x[:2])]
+
+    def models(self) -> list[Model]:
+        found: dict[str, Model] = {}
+        failed: GatewayError | None = None
+        for engine in self.members:
+            try:
+                for model in engine.models():
+                    if model.id not in found or model.loaded:
+                        found[model.id] = model
+            except GatewayError as exc:
+                failed = failed or exc
+        if not found and failed:
+            raise failed
+        return list(found.values())
+
+    def chat(self, slug: str | None, body: dict[str, Any], deadline: float) -> Relay:
+        if len(self.members) == 1 or not slug:
+            return self.members[0].chat(slug, body, deadline)
+        # Nobody has the model: the first that answers says so, as one engine would.
+        holders = self.holders(slug) or [engine for engine, _ in self._each(False)]
+        for engine in holders[:-1]:
+            try:
+                return engine.chat(slug, body, deadline)
+            except GatewayError as exc:
+                if exc.code != "engine_down":
+                    raise
+                engine._state = None
+        return holders[-1].chat(slug, body, deadline)
+
+    def switch(self, slug: str, load: bool) -> dict[str, Any]:
+        if len(self.members) == 1:
+            return self.members[0].switch(slug, load)
+        holders = self.holders(slug, fresh=True)
+        if not holders:
+            raise GatewayError(404, f"no engine has the model {slug}", "model_not_found")
+        # Loading it once is enough; unloading means everywhere.
+        done = [engine.switch(slug, load) for engine in (holders[:1] if load else holders)]
+        return done[0]
+
+    def answers(self, timeout: float) -> bool:
+        """Whether any engine is there: the local class is down only when none is."""
+        return any(engine.answers(timeout) for engine in self.members)
+
+    def table(self, name: str | None = None) -> dict[str, Any]:
+        return self.member(name).table()
+
+    def control(self, method: str, path: str, body: Any = None, name: str | None = None) -> tuple[int, Any]:
+        return self.member(name).control(method, path, body)
+
+    def trust_again(self, name: str | None = None) -> dict[str, Any]:
+        for engine in [self.member(name)] if name else self.members:
+            engine.trust_again()
+        return {"trusted": True}
+
+    def ready(self) -> bool:
+        return any(engine.ready() for engine in self.members)
+
+    def describe(self) -> dict[str, Any]:
+        described = [{**engine.describe(), "name": engine.at.name} for engine in self.members]
+        first = next((d for d in described if not d["ready"]), described[0])
+        return {**first, "name": self.name, "ready": any(d["ready"] for d in described), "engines": described}

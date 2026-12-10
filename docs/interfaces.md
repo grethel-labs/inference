@@ -120,7 +120,7 @@ with the HTTP status. The message says what to do; the `code` is stable:
 | `emergency_budget` | 429 | the key's requests, tokens or time are used up |
 | `emergency_failed` | 502 | no provider of the chain answered |
 | `invalid_alias`, `invalid_chain`, `invalid_limits`, `provider_not_approved` | 400 | a grant with a wrong field, or a provider nobody approved |
-| `unknown_client`, `unknown_provider`, `unknown_grant` | 404 | no such client key, provider or grant |
+| `unknown_client`, `unknown_provider`, `unknown_grant`, `unknown_engine` | 404 | no such client key, provider, grant or engine |
 | `no_incident` | 409 | nothing to approve: the engine answers |
 
 **Fields** of `GET /v1/models`: OpenAI's `id`, `object`, `created`, `owned_by`, then
@@ -143,7 +143,9 @@ done, 1 failed (also unhealthy, or an upgrade that went back), 2 invalid configu
   `--new-authority`, `--to`, `--from`.
 - **`inference OPERATION`** (engine image): `run` (the default), `validate`, `fetch`,
   `status`, `health`, `bench`, `models`, `key`, `connect`, `certificate`, `backup`,
-  `restore`, `prune`, with the same options.
+  `restore`, `prune`, with the same options; and `client-key-add NAME` (prints the key
+  alone on its first line; the server restarts to take it) and `client-key-revoke NAME`
+  (a name without a key is no error).
 - **`gateway OPERATION`** (gateway image): `run` (the default), `connection`,
   `client-key-add [--scope S] NAME` (prints the key alone on its first line, not a JSON
   object; `S` is `local`, `subscription` or `cloud`, never farther than `GATEWAY_KEY_SCOPE`; the
@@ -193,7 +195,8 @@ The names are stable; what llama.cpp does with a value belongs to its build.
 `INFERENCE_TLS_CERT` / `INFERENCE_TLS_CERT_FILE` and `INFERENCE_TLS_KEY` /
 `INFERENCE_TLS_KEY_FILE`, `INFERENCE_PORT`, `INFERENCE_HOST`, `INFERENCE_GO_BACK`,
 `INFERENCE_PRUNE`, `INFERENCE_START_SECONDS`, `INFERENCE_VULKAN_DEVICES`,
-`INFERENCE_MALWARE_SCAN`, `INFERENCE_CONTROL_PORT`.
+`INFERENCE_MALWARE_SCAN`, `INFERENCE_CONTROL_PORT`, `INFERENCE_CONTROL_CLIENTS` (`1`:
+clients' keys may use the control API too; default `0`).
 
 **Gateway image** ([gateway.md](gateway.md#settings-environment)): `GATEWAY_API_KEY`,
 `GATEWAY_ADMIN_PASSWORD`, `GATEWAY_SECRET_KEY` (each also as `GATEWAY_API_KEY_FILE`,
@@ -201,7 +204,9 @@ The names are stable; what llama.cpp does with a value belongs to its build.
 `GATEWAY_ENGINE_URL`, `GATEWAY_ENGINE_KEY` or `GATEWAY_ENGINE_KEY_FILE`,
 `GATEWAY_ENGINE_CONTROL_PORT`, `GATEWAY_DEFAULT_SCOPE`, `GATEWAY_KEY_SCOPE`,
 `GATEWAY_BACKENDS`, `GATEWAY_TIMEOUT`, `GATEWAY_QUEUE`, `GATEWAY_PORT` (9445),
-`GATEWAY_HOST` (`0.0.0.0`), `GATEWAY_DATA` (`/data`).
+`GATEWAY_HOST` (`0.0.0.0`), `GATEWAY_DATA` (`/data`). Further engines, as OpsTend names
+them, for n = 1 to 99: `OPSTEND_AI_ENGINE_n_URL`, `_TOKEN`, `_CA_FILE`, `_NAME`,
+`_CONTROL_PORT`.
 
 **Not part of the interface**, for the tests and the image builds:
 `INFERENCE_DATA`, `INFERENCE_ENGINE`, `INFERENCE_RUN`, `INFERENCE_TABLE`, `INFERENCE_HUB`,
@@ -222,8 +227,8 @@ stable; the entries are content (see below).
 
 ## OpsTend adapters
 
-Five manifests in [integration/opstend/](../integration/opstend/), each `provides:
-[ai-model]`. Stable: the adapter ids, the setting names with their variables and types,
+Seven manifests in [integration/opstend/](../integration/opstend/), the engines'
+`provides: [ai-engine]`, the others `[ai-model]`. Stable: the adapter ids, the setting names with their variables and types,
 the action ids, the services' ports and volume paths.
 
 | Manifest (id) | Settings | Actions |
@@ -231,6 +236,7 @@ the action ids, the services' ports and volume paths.
 | `adapter.yaml`, `adapter-vulkan.yaml` (`inference`, `inference-vulkan`) | `model`, `names`, `context`, `malware_scan`, `api_key` | `connection` |
 | `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama`, `client-key-add`, `client-key-revoke`, `emergency-status`, `emergency-on`, `emergency-off` |
 | `inference-gateway-remote.yaml` (`inference-gateway-remote`) | `names`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key` | as above |
+| `inference-engine.yaml`, `inference-engine-vulkan.yaml` (`inference-engine`, `inference-engine-vulkan`) | `model`, `names`, `context`, `malware_scan`, `gateway_models`, `api_key` | `connection`, `client-key-add`, `client-key-revoke` |
 
 The model ids a setting offers as options (`qwen3.5-4b`, `qwen3-0.6b`) stay in the model
 table while the setting offers them.

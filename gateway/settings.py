@@ -41,15 +41,24 @@ def _number(env: dict[str, str], name: str, default: int, low: int, high: int) -
 
 
 @dataclass(frozen=True)
+class EngineAt:
+    """One engine: the one of this application, or one that runs as a service of its own."""
+
+    name: str  # in answers and the management API
+    url: str  # https://NAME:PORT
+    key: str
+    ca_file: str  # the authority to trust; "": the certificate is trusted on first use
+    control: int | None  # the port of its control API, or None
+
+
+@dataclass(frozen=True)
 class Settings:
     api_key: str  # the client's key: the API under /v1, nothing else
     admin_password: str  # the management API and page; never the chat API
     secret_key: str  # encrypts the keys of cloud connections at rest
     default_scope: str  # GET /v1/models without ?scope=
     key_scope: str  # the farthest class the client's key may use
-    engine_url: str  # the local engine (llama.cpp router) in the application's network, or ""
-    engine_key: str
-    engine_control: int  # the engine's control API (downloads), on the same host
+    engines: tuple[EngineAt, ...]  # the local engines (llama.cpp router); may be none
     names: list[str]
     port: int
     host: str
@@ -88,6 +97,39 @@ class Settings:
 GOOGLE_SETTINGS = '{"toolPermission": "strict", "enableTerminalSandbox": true}'
 
 
+# An engine OpsTend connected the gateway to: `OPSTEND_AI_ENGINE_<n>_URL`, `_TOKEN`,
+# `_CA_FILE`, `_NAME`, `_CONTROL_PORT`.
+WIRED = re.compile(r"OPSTEND_AI_ENGINE_([1-9][0-9]?)_URL")
+ENGINE_URL = re.compile(r"https://[A-Za-z0-9.-]+(:\d+)?")
+ENGINE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+
+
+def _engines(env: dict[str, str], rule: str) -> tuple[EngineAt, ...]:
+    found = []
+    url = env.get("GATEWAY_ENGINE_URL", "").rstrip("/")
+    if url:
+        if not ENGINE_URL.fullmatch(url):
+            raise Invalid("GATEWAY_ENGINE_URL: https://NAME:PORT of the engine, e.g. https://engine:9444")
+        key = _secret(env, "GATEWAY_ENGINE_KEY") or ""
+        if not KEY.fullmatch(key):
+            raise Invalid(f"GATEWAY_ENGINE_KEY (or GATEWAY_ENGINE_KEY_FILE), the engine's key: {rule}")
+        found.append(EngineAt("engine", url, key, "", _number(env, "GATEWAY_ENGINE_CONTROL_PORT", 9446, 1024, 65535)))
+    for number in sorted(int(m.group(1)) for name in env if (m := WIRED.fullmatch(name))):
+        base = f"OPSTEND_AI_ENGINE_{number}"
+        url = env[f"{base}_URL"].rstrip("/").removesuffix("/v1")
+        if not ENGINE_URL.fullmatch(url):
+            raise Invalid(f"{base}_URL: https://NAME:PORT of the engine")
+        key = env.get(f"{base}_TOKEN", "").strip()
+        if not KEY.fullmatch(key):
+            raise Invalid(f"{base}_TOKEN, the key for that engine: {rule}")
+        name = env.get(f"{base}_NAME", "") or f"engine-{number}"
+        if not ENGINE_NAME.fullmatch(name) or name in {e.name for e in found}:
+            raise Invalid(f"{base}_NAME: a name of its own: letters, digits, '.', '_' or '-'")
+        control = _number(env, f"{base}_CONTROL_PORT", 0, 1024, 65535) or None
+        found.append(EngineAt(name, url, key, env.get(f"{base}_CA_FILE", ""), control))
+    return tuple(found)
+
+
 def load(env: dict[str, str] | None = None, need_key: bool = True) -> Settings:
     env = dict(os.environ) if env is None else env
     key = _secret(env, "GATEWAY_API_KEY") or ""
@@ -105,12 +147,7 @@ def load(env: dict[str, str] | None = None, need_key: bool = True) -> Settings:
         scopes[name] = env.get(name, default)
         if scopes[name] not in SCOPES:
             raise Invalid(f"{name}: one of {', '.join(SCOPES)}")
-    engine_url = env.get("GATEWAY_ENGINE_URL", "").rstrip("/")
-    if engine_url and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", engine_url):
-        raise Invalid("GATEWAY_ENGINE_URL: https://NAME:PORT of the engine, e.g. https://engine:9444")
-    engine_key = _secret(env, "GATEWAY_ENGINE_KEY") or ""
-    if engine_url and not KEY.fullmatch(engine_key):
-        raise Invalid(f"GATEWAY_ENGINE_KEY (or GATEWAY_ENGINE_KEY_FILE), the engine's key: {rule}")
+    engines = _engines(env, rule)
     names = [n.strip() for n in env.get("GATEWAY_NAMES", "localhost").split(",") if n.strip()]
     if not names or not all(NAME.fullmatch(n) for n in names):
         raise Invalid("GATEWAY_NAMES: names and addresses the client uses, separated by commas")
@@ -125,9 +162,7 @@ def load(env: dict[str, str] | None = None, need_key: bool = True) -> Settings:
         secret_key=secret,
         default_scope=scopes["GATEWAY_DEFAULT_SCOPE"],
         key_scope=scopes["GATEWAY_KEY_SCOPE"],
-        engine_url=engine_url,
-        engine_key=engine_key,
-        engine_control=_number(env, "GATEWAY_ENGINE_CONTROL_PORT", 9446, 1024, 65535),
+        engines=engines,
         names=names,
         port=_number(env, "GATEWAY_PORT", PORT, 1024, 65535),
         host=env.get("GATEWAY_HOST", "0.0.0.0"),  # noqa: S104 - the runtime decides who can reach it

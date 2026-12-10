@@ -42,7 +42,7 @@ except ImportError:  # pragma: no cover - the gateway needs cryptography (tests/
 CONTRACT = ROOT / "tests" / "contract.json"
 DOCS = ROOT / "docs" / "interfaces.md"
 ADAPTERS = ("adapter.yaml", "adapter-vulkan.yaml", "inference-gateway.yaml", "inference-gateway-vulkan.yaml",
-            "inference-gateway-remote.yaml")  # fmt: skip
+            "inference-gateway-remote.yaml", "inference-engine.yaml", "inference-engine-vulkan.yaml")  # fmt: skip
 VARIABLE = re.compile(r"(INFERENCE|GATEWAY)_[A-Z_]+")
 
 

@@ -109,6 +109,53 @@
           "default": "",
           "title": "Reason",
           "type": "string"
+        },
+        "vendor": {
+          "items": {
+            "enum": [
+              "amd",
+              "intel",
+              "nvidia"
+            ],
+            "type": "string"
+          },
+          "title": "Vendor",
+          "type": "array"
+        },
+        "api": {
+          "anyOf": [
+            {
+              "enum": [
+                "vulkan",
+                "cuda",
+                "opengl"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Api"
+        },
+        "memory_mb": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Memory Mb",
+          "type": "integer"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Service"
         }
       },
       "required": [
@@ -171,6 +218,28 @@
       "title": "Exposure",
       "type": "string"
     },
+    "FirstStart": {
+      "additionalProperties": false,
+      "description": "A first start that takes long: the software downloads or prepares much before its\nchecks can pass. OpsTend then waits for it, on installation and when it tries a\nchange on a copy of the data (see `opstend.workloads.first_start`).",
+      "properties": {
+        "download_gb": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1000,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Download Gb"
+        }
+      },
+      "title": "FirstStart",
+      "type": "object"
+    },
     "HealthSpec": {
       "additionalProperties": false,
       "properties": {
@@ -222,6 +291,55 @@
       "title": "NetworkPolicy",
       "type": "object"
     },
+    "OsNeeds": {
+      "additionalProperties": false,
+      "properties": {
+        "podman_min": {
+          "default": "",
+          "title": "Podman Min",
+          "type": "string"
+        },
+        "kernel_min": {
+          "default": "",
+          "title": "Kernel Min",
+          "type": "string"
+        }
+      },
+      "title": "OsNeeds",
+      "type": "object"
+    },
+    "Other": {
+      "additionalProperties": false,
+      "description": "Applications on a host: those that fill a slot, or those of an adapter.",
+      "properties": {
+        "slot": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Slot"
+        },
+        "adapter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Adapter"
+        }
+      },
+      "title": "Other",
+      "type": "object"
+    },
     "PortSpec": {
       "additionalProperties": false,
       "properties": {
@@ -255,6 +373,129 @@
         "container"
       ],
       "title": "PortSpec",
+      "type": "object"
+    },
+    "Prefers": {
+      "additionalProperties": false,
+      "properties": {
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "object"
+        },
+        "cpu_features": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Cpu Features",
+          "type": "array"
+        },
+        "apart_from": {
+          "items": {
+            "$ref": "#/$defs/Other"
+          },
+          "title": "Apart From",
+          "type": "array"
+        },
+        "with": {
+          "items": {
+            "$ref": "#/$defs/Other"
+          },
+          "title": "With",
+          "type": "array"
+        }
+      },
+      "title": "Prefers",
+      "type": "object"
+    },
+    "Reach": {
+      "additionalProperties": false,
+      "description": "What the host itself must reach on the internet.",
+      "properties": {
+        "internet": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Internet"
+        }
+      },
+      "title": "Reach",
+      "type": "object"
+    },
+    "Requires": {
+      "additionalProperties": false,
+      "properties": {
+        "arch": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Arch",
+          "type": "array"
+        },
+        "cpu_features": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Cpu Features",
+          "type": "array"
+        },
+        "devices": {
+          "items": {
+            "$ref": "#/$defs/DeviceRequest"
+          },
+          "title": "Devices",
+          "type": "array"
+        },
+        "storage_gb": {
+          "default": 0,
+          "maximum": 100000,
+          "minimum": 0,
+          "title": "Storage Gb",
+          "type": "integer"
+        },
+        "os": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OsNeeds"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reach": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reach"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "object"
+        }
+      },
+      "title": "Requires",
       "type": "object"
     },
     "Resources": {
@@ -401,6 +642,36 @@
           },
           "title": "Depends On",
           "type": "array"
+        },
+        "capabilities": {
+          "items": {
+            "const": "NET_BIND_SERVICE",
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "requires": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Requires"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "prefers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Prefers"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -523,8 +794,10 @@
         "ai-model",
         "credential-broker",
         "backups",
+        "vulnerability-data",
         "storage",
-        "public-entry"
+        "public-entry",
+        "ai-engine"
       ],
       "title": "Slot",
       "type": "string"
@@ -604,6 +877,65 @@
       "title": "Target",
       "type": "object"
     },
+    "Use": {
+      "additionalProperties": false,
+      "description": "A service of the fleet that the application uses: OpsTend gives it the address and\nits own key, and keeps them right (see `opstend.workloads.uses`).",
+      "properties": {
+        "slot": {
+          "enum": [
+            "ai-model",
+            "vulnerability-data",
+            "ai-engine"
+          ],
+          "title": "Slot",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Service"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "enum": [
+                "local",
+                "subscription",
+                "cloud"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope"
+        },
+        "many": {
+          "default": false,
+          "title": "Many",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "slot"
+      ],
+      "title": "Use",
+      "type": "object"
+    },
     "VolumeSpec": {
       "additionalProperties": false,
       "properties": {
@@ -673,6 +1005,13 @@
         "$ref": "#/$defs/Slot"
       },
       "title": "Provides",
+      "type": "array"
+    },
+    "uses": {
+      "items": {
+        "$ref": "#/$defs/Use"
+      },
+      "title": "Uses",
       "type": "array"
     },
     "services": {
@@ -749,6 +1088,17 @@
       "title": "Notes",
       "type": "array"
     },
+    "first_start": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FirstStart"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "origin": {
       "anyOf": [
         {
@@ -760,6 +1110,28 @@
       ],
       "default": null,
       "title": "Origin"
+    },
+    "requires": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Requires"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "prefers": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Prefers"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

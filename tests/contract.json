@@ -94,6 +94,7 @@
   "tools_unsupported",
   "unknown_backend",
   "unknown_client",
+  "unknown_engine",
   "unknown_grant",
   "unknown_provider",
   "upstream_down",
@@ -198,6 +199,8 @@
   "backup",
   "bench",
   "certificate",
+  "client-key-add",
+  "client-key-revoke",
   "connect",
   "fetch",
   "health",
@@ -332,6 +335,7 @@
   "INFERENCE_CLIENT",
   "INFERENCE_CONFIG",
   "INFERENCE_CONTEXT",
+  "INFERENCE_CONTROL_CLIENTS",
   "INFERENCE_CONTROL_PORT",
   "INFERENCE_GO_BACK",
   "INFERENCE_HOST",
@@ -802,6 +806,7 @@
      "env": "GATEWAY_DEFAULT_SCOPE",
      "service": "gateway",
      "options": [
+      "local",
       "subscription",
       "cloud"
      ]
@@ -811,6 +816,7 @@
      "env": "GATEWAY_KEY_SCOPE",
      "service": "gateway",
      "options": [
+      "local",
       "subscription",
       "cloud"
      ]
@@ -904,6 +910,151 @@
      "volumes": {
       "gateway-state": "/data/state",
       "gateway-tools": "/data/tools"
+     }
+    }
+   }
+  },
+  "inference-engine.yaml": {
+   "id": "inference-engine",
+   "provides": [
+    "ai-engine"
+   ],
+   "settings": {
+    "model": {
+     "type": "select",
+     "env": "INFERENCE_MODELS",
+     "options": [
+      "qwen3.5-4b",
+      "qwen3-0.6b"
+     ]
+    },
+    "names": {
+     "type": "string",
+     "env": "INFERENCE_NAMES"
+    },
+    "context": {
+     "type": "number",
+     "env": "INFERENCE_CONTEXT"
+    },
+    "malware_scan": {
+     "type": "select",
+     "env": "INFERENCE_MALWARE_SCAN",
+     "options": [
+      "off",
+      "on"
+     ]
+    },
+    "gateway_models": {
+     "type": "select",
+     "env": "INFERENCE_CONTROL_CLIENTS",
+     "options": [
+      "0",
+      "1"
+     ]
+    },
+    "api_key": {
+     "type": "secret",
+     "env": "INFERENCE_API_KEY"
+    }
+   },
+   "actions": {
+    "client-key-add": [
+     "inference",
+     "client-key-add"
+    ],
+    "client-key-revoke": [
+     "inference",
+     "client-key-revoke"
+    ],
+    "connection": [
+     "inference",
+     "connect",
+     "--format",
+     "json"
+    ]
+   },
+   "services": {
+    "api": {
+     "ports": [
+      9444,
+      9446
+     ],
+     "volumes": {
+      "models": "/data/models",
+      "state": "/data/state"
+     }
+    }
+   }
+  },
+  "inference-engine-vulkan.yaml": {
+   "id": "inference-engine-vulkan",
+   "provides": [
+    "ai-engine"
+   ],
+   "settings": {
+    "model": {
+     "type": "select",
+     "env": "INFERENCE_MODELS",
+     "options": [
+      "qwen3.6-35b-a3b",
+      "qwen3.5-4b",
+      "qwen3-0.6b"
+     ]
+    },
+    "names": {
+     "type": "string",
+     "env": "INFERENCE_NAMES"
+    },
+    "context": {
+     "type": "number",
+     "env": "INFERENCE_CONTEXT"
+    },
+    "malware_scan": {
+     "type": "select",
+     "env": "INFERENCE_MALWARE_SCAN",
+     "options": [
+      "off",
+      "on"
+     ]
+    },
+    "gateway_models": {
+     "type": "select",
+     "env": "INFERENCE_CONTROL_CLIENTS",
+     "options": [
+      "0",
+      "1"
+     ]
+    },
+    "api_key": {
+     "type": "secret",
+     "env": "INFERENCE_API_KEY"
+    }
+   },
+   "actions": {
+    "client-key-add": [
+     "inference",
+     "client-key-add"
+    ],
+    "client-key-revoke": [
+     "inference",
+     "client-key-revoke"
+    ],
+    "connection": [
+     "inference",
+     "connect",
+     "--format",
+     "json"
+    ]
+   },
+   "services": {
+    "api": {
+     "ports": [
+      9444,
+      9446
+     ],
+     "volumes": {
+      "models": "/data/models",
+      "state": "/data/state"
      }
     }
    }

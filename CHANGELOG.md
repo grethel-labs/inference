@@ -8,6 +8,10 @@ the container's interface.
 
 ## Unreleased
 
+- **Engines as services of their own:** the manifests `inference-engine` and
+  `inference-engine-vulkan` (`provides: [ai-engine]`), `inference client-key-add` and
+  `client-key-revoke` for the engine, and a gateway that serves from every engine it is
+  given, naming it in `x-engine`. Needs an OpsTend that knows the `ai-engine` slot.
 - **The emergency path of the gateway** (off by default): while the engine is down by the
   gateway's own checks, requests that a client with a grant marks `X-Data-Class:
   shareable` may be answered by providers approved for it, along a fixed chain, text

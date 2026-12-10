@@ -1,0 +1,106 @@
+# yaml-language-server: $schema=./adapter.schema.json
+# OpsTend adapter for an engine alone (the AI gateway runs elsewhere). See README.md beside
+# this file. The release workflow sets the image by digest.
+id: inference-engine-vulkan
+name: Inference engine (GPU)
+version: "0.1.0"
+description: A local language model as a service of its own (llama.cpp on a GPU through Vulkan), used by the AI gateway on any host of the fleet.
+category: ai
+homepage: https://github.com/grethel-labs/inference
+provides: [ai-engine]
+# Its ports are published for the gateway; OpsTend lets only the hosts that use them in.
+prefers:
+  apart_from: [{adapter: inference-engine-vulkan}]
+services:
+  - name: api
+    image: ghcr.io/grethel-labs/inference:unreleased-vulkan
+    ports: [{container: 9444, exposure: lan}, {container: 9446, exposure: lan}]
+    volumes:
+      - {name: models, path: /data/models, backup: false}
+      - {name: state, path: /data/state, backup: true}
+    env:
+      - {name: INFERENCE_CLIENT, value: opstend}
+      - {name: INFERENCE_CONTROL_PORT, value: "9446"}
+      # OpsTend tries a change on a copy and goes back itself; a start that is not
+      # healthy must therefore fail instead of quietly running the previous model.
+      - {name: INFERENCE_GO_BACK, value: "0"}
+      - {name: INFERENCE_PRUNE, value: "1"}
+    health: {kind: tcp, port: 9444}
+    cpus: 8
+    memory_mb: 32768
+    read_only: true
+settings:
+  - name: model
+    label: Model
+    type: select
+    options: [qwen3.6-35b-a3b, qwen3.5-4b, qwen3-0.6b]
+    default: qwen3.6-35b-a3b
+    required: true
+    env: INFERENCE_MODELS
+    help: From the service's model table. It is downloaded at the first start and checked against its SHA-256.
+  - name: names
+    label: Address or name clients use
+    type: string
+    required: true
+    env: INFERENCE_NAMES
+    help: Goes into the TLS certificate, e.g. the host's address. Several are separated by commas.
+  - name: context
+    label: Context window in tokens
+    type: number
+    env: INFERENCE_CONTEXT
+    help: Leave empty for the model's value in the table. A larger window needs more memory.
+  - name: malware_scan
+    label: Scan downloaded models with ClamAV
+    type: select
+    options: ["off", "on"]
+    default: "off"
+    env: INFERENCE_MALWARE_SCAN
+    help: An extra check for known malware, after the others. Files over 2 GiB are not scanned. Needs about 1.2 GB more memory during a scan and fetches signatures daily from database.clamav.net.
+  - name: gateway_models
+    label: Let the gateway add and remove models
+    type: select
+    options: ["0", "1"]
+    default: "0"
+    env: INFERENCE_CONTROL_CLIENTS
+    help: 1 lets the gateway's management page download and remove models of this engine. With 0 the model is chosen here only.
+  - name: api_key
+    label: API key for OpsTend
+    type: secret
+    generate: true
+    env: INFERENCE_API_KEY
+resources: {cpus: 8, memory_mb: 32768, storage_gb: 40}
+devices:
+  - {kind: gpu, vendor: [amd, intel], api: vulkan, optional: false, reason: Runs the model on the GPU through Vulkan.}
+network:
+  egress: allowlist
+  egress_hosts:
+    # the model downloads
+    - huggingface.co
+    - "*.hf.co"
+    # ClamAV's signatures (freshclam); used only when the setting malware_scan is on
+    - database.clamav.net
+tests:
+  - {name: The API port accepts connections, service: api, port: 9444, path: tcp}
+actions:
+  - id: client-key-add
+    label: Make a key for a client
+    help: Takes the client's name as its argument and prints its key on the first line, once. The model server restarts to take it. OpsTend runs it for the gateway.
+    service: api
+    command: [inference, client-key-add]
+  - id: client-key-revoke
+    label: Switch off a client's key
+    help: Takes the client's name as its argument. The model server restarts; no other key is touched. A name without a key is no error.
+    service: api
+    command: [inference, client-key-revoke]
+  - id: connection
+    label: Show the connection data
+    help: Address, certificate authority and model names, as JSON. The key is the secret OpsTend made.
+    service: api
+    command: [inference, connect, --format, json]
+update: patch
+architectures: [amd64, arm64]
+notes:
+  - The first start downloads the model before the port opens; qwen3.6-35b-a3b is 22.9 GB.
+  - Clients must trust the service's certificate authority; the action "Show the connection data" prints it.
+  - Not tried in a container with a GPU. The memory limit is sized for qwen3.6-35b-a3b on a GPU that shares the machine's memory.
+  - The setting malware_scan does not change the memory limit. With it on, raise the service's memory by about 1.5 GB (ClamAV holds its signatures, upwards of 1.2 GB, while it scans) or a scan may end out of memory and the file is refused.
