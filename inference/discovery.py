@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from inference import malware, screen
-from inference.config import Invalid
+from inference.config import File, Invalid
 
 POLL_SECONDS = 900
 RETRY_SECONDS = 120
@@ -142,6 +142,19 @@ class Catalog:
                  "admission_reason": "Complete artifact set and engine compatibility await verification.",
                  "artifacts": [self._artifact(f) for f in snapshot.get("artifacts", [])]}
                 for source, snapshot in snapshots]  # fmt: skip
+
+    def manifest(self, repository: str, revision: str, names: list[str]) -> list[File]:
+        """Resolve only files named in a current, approved and pinned inventory."""
+        with self._lock:
+            matches = [snapshot for source, snapshot in self._data.items() if source.repository == repository
+                       and snapshot["state"] == "fresh" and snapshot.get("revision") == revision]
+        if not matches:
+            raise Invalid("choose an immutable revision of an approved, fresh repository listing")
+        pins = {f["file"]: f for f in matches[0]["artifacts"] if f["pin_state"] == "pinned"}
+        if not names or len(set(names)) != len(names) or any(name not in pins for name in names):
+            raise Invalid("choose distinct GGUF-family artifacts with size and SHA-256 pins")
+        return [File(f"{screen.HUB}/{repository}/resolve/{revision}/{urllib.parse.quote(name, safe='/')}",
+                     pins[name]["sha256"], pins[name]["size_bytes"]) for name in names]
 
     def _artifact(self, artifact: dict[str, Any]) -> dict[str, Any]:
         size = artifact["size_bytes"]

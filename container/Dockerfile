@@ -30,6 +30,7 @@ COPY models /app/models
 COPY templates /app/templates
 COPY container/engine.json /app/container/engine.json
 COPY container/clamav.json /app/container/clamav.json
+COPY container/yara-x.json /app/container/yara-x.json
 
 # ClamAV, used only with INFERENCE_MALWARE_SCAN=on (docs/model-files.md): Debian's
 # packages in the version pinned in container/clamav.json, kept only with their SHA-256.
@@ -39,6 +40,10 @@ RUN set -eu; \
     apt-get update -q; \
     python3 -B /app/bin/container build-scanner --arch "$TARGETARCH" --format json; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+# YARA-X supports mandatory whole-file verification of discovered artifacts.
+RUN PYTHONPATH=/app TARGETARCH="$TARGETARCH" python3 -B -c \
+    'import os; from inference.admission import install; install(os.environ["TARGETARCH"])'
 
 # The engine: downloaded once, here, and kept only if it has its pinned checksum.
 RUN set -eu; \

@@ -6,6 +6,12 @@ a deprecation is listed under **Deprecated**, a removal (only in a major version
 **Removed**. Before 1.0.0, any release could change the configuration, the commands or
 the container's interface.
 
+## Unreleased
+
+- Verify explicitly selected pinned Hugging Face artifacts in quarantine with
+  administrator-approved whole-file YARA-X rules, recording per-artifact
+  coverage and reusing compatible scan evidence.
+
 ## 1.3.0 (2026-12-11)
 
 - Discover pinned GGUF inventories for approved Hugging Face repositories and

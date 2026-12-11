@@ -28,6 +28,7 @@
   "POST /admin/v1/emergency/grants",
   "POST /admin/v1/emergency/providers",
   "POST /admin/v1/engine/trust",
+  "POST /admin/v1/local/admission",
   "POST /admin/v1/local/models",
   "POST /admin/v1/models/refresh",
   "POST /admin/v1/models/{id}/check",
@@ -190,6 +191,7 @@
   "DELETE /control/v1/models/{id}",
   "GET /control/v1/models",
   "GET /control/v1/templates",
+  "POST /control/v1/admission",
   "POST /control/v1/models"
  ],
  "service_commands": [
@@ -353,6 +355,7 @@
   "INFERENCE_GO_BACK",
   "INFERENCE_HOST",
   "INFERENCE_HUB_CATALOG",
+  "INFERENCE_HUB_RULESET",
   "INFERENCE_MALWARE_SCAN",
   "INFERENCE_MODELS",
   "INFERENCE_MODELS_MAX",

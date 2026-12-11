@@ -1658,6 +1658,77 @@
     ]
    }
   },
+  "/admin/v1/local/admission": {
+   "post": {
+    "summary": "Verify pinned files of a discovered revision in quarantine",
+    "tags": [
+     "management"
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "repository",
+         "revision",
+         "files"
+        ],
+        "properties": {
+         "repository": {
+          "type": "string"
+         },
+         "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+         },
+         "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "202": {
+      "description": "The verification was queued",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     }
+    },
+    "description": "Every file is checked before the engine may read it (docs/model-files.md): the GGUF header via range requests before the download, then in quarantine the size, SHA-256, layout, padding and chat templates. A file of Hugging Face is pinned first: its commit, size and SHA-256 from the Hub's API. Formats that run code when loaded (.bin, .pt, .pth, .ckpt, pickle) are refused with 400. Refusals show under `refused` and in `checks` of GET."
+   }
+  },
   "/admin/v1/local/models": {
    "get": {
     "summary": "The model table as the engine sees it: downloaded, offered, fits in memory, load state, download progress, the checks of each file (`checks`, with `checks.clamav` when the ClamAV scan is on: clean, found with its signature, or not scanned with the reason), refused files (`refused`) and `malware_scan`: whether ClamAV scans downloads (INFERENCE_MALWARE_SCAN, off by default), its signatures and their age",

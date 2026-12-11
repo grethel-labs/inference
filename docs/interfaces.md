@@ -60,6 +60,7 @@ answers 401 without it. Bodies are JSON of at most 64 KiB. Errors are
 | `GET /control/v1/models` | the model table: per model `downloaded`, `offered`, `fits`, `download` (progress), `checks`; `refused`; `malware_scan`; `discovery` |
 | `POST /control/v1/models` | `{"id": …}` of the table, or `{"repository", "revision", "file", "template"[, "id", "accept_template"]}` of Hugging Face: 202, the download runs |
 | `DELETE /control/v1/models/{id}` | no longer offered, its files deleted |
+| `POST /control/v1/admission` | `{"repository", "revision", "files"}`: 202, the engine verifies the approved pinned artifact list in quarantine |
 | `GET /control/v1/templates` | the reviewed chat templates |
 
 The `discovery` list, also carried through `GET /admin/v1/local/models`, is separate
@@ -68,7 +69,10 @@ from the engine's model table. Each candidate has `registry`, `repository`, `ref
 `admission_reason`, and `artifacts`. Successful refreshes add `checked_at`, `revision`,
 `publisher`, `license`, and `requirements`. Artifact records have `file`,
 `size_bytes`, `sha256`, `pin_state` and `malware_scan`. These pins describe the
-registry inventory. Engine compatibility and admission remain pending.
+registry inventory. Engine compatibility and installability remain pending. The
+`discovery_verification` object records one engine verification operation. It
+lists the requested immutable revision, file paths and per-file results after
+the check. `artifacts_verified` is true once every selected file passed.
 
 ## Gateway
 
@@ -80,7 +84,7 @@ The model API (`GET /v1/models`, `POST /v1/chat/completions`; `/models` and
 `POST /admin/v1/models/refresh?source={name}`,
 `POST /admin/v1/models/{id}/settings`, `/admin/v1/models/{id}/check`,
 `/admin/v1/models/{id}/load`, `/admin/v1/models/{id}/unload`, `POST /admin/v1/engine/trust`,
-`GET`/`POST /admin/v1/local/models`, `DELETE /admin/v1/local/models/{id}`,
+`POST /admin/v1/local/admission`, `GET`/`POST /admin/v1/local/models`, `DELETE /admin/v1/local/models/{id}`,
 `GET /admin/v1/local/templates`, `GET /admin/v1/subscriptions`,
 `POST /admin/v1/subscriptions/{backend}/sign-in`, `/admin/v1/subscriptions/{backend}/code`,
 `/admin/v1/subscriptions/{backend}/sign-out`, `GET`/`POST /admin/v1/connections`,
@@ -236,7 +240,9 @@ them, for n = 1 to 99: `OPSTEND_AI_ENGINE_n_URL`, `_TOKEN`, `_CA_FILE`, `_NAME`,
 `GATEWAY_OLLAMA_CATALOG`, `GATEWAY_GOOGLE_SETTINGS`, `GATEWAY_CONTROL_HOST`. They may
 change in any release.
 
-`INFERENCE_HUB_CATALOG` selects approved local discovery sources (see [container.md](container.md)).
+`INFERENCE_HUB_CATALOG` selects approved local discovery sources.
+`INFERENCE_HUB_RULESET` names the locally approved scanner manifest (see
+[container.md](container.md)).
 
 Both images also take `HTTPS_PROXY` (and `NO_PROXY`) for their downloads; llama.cpp
 never sees it.
