@@ -242,6 +242,10 @@ def _worker() -> None:
     rules = Rules(Path(task["source"]), task["version"], date.fromisoformat(task["published"]), task["sha"], task["max_age"])
     file = File(task["url"], task["expected_sha"], task["size"])
     os.nice(10)
+    try:
+        Path("/proc/self/oom_score_adj").write_text("1000")
+    except OSError:
+        pass
     print(json.dumps(Scanner(rules)._scan(Path(task["target"]), file)))
 
 
