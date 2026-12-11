@@ -13,11 +13,23 @@ from unittest.mock import patch
 
 import ggufmake
 
-from inference import admission, control, discovery, screen
+from inference import admission, control, discovery, gguf, screen
 from inference.config import File
 from inference.render import ContainerPaths
 
-RULE = b'rule local_test { strings: $word = "inference fixture marker" condition: $word }'
+RULE = b"""
+rule metadata_marker {
+    strings: $marker = "inference fixture marker"
+    condition: $marker
+}
+
+rule short_pattern_overlap {
+    strings:
+        $first = { 41 42 43 44 }
+        $second = { 54 45 53 54 }
+    condition: all of them
+}
+"""
 REPO = "example/models"
 REVISION = "a" * 40
 
@@ -53,13 +65,50 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(verified["malware_scan"]["state"], "no_findings")
         self.assertEqual(verified["malware_scan"]["covered_bytes"], safe.size)
         self.assertEqual(blocked["malware_scan"]["state"], "findings")
-        self.assertEqual(blocked["malware_scan"]["findings"], ["local_test"])
+        self.assertEqual(blocked["malware_scan"]["findings"], ["metadata_marker"])
         self.assertTrue(saved.exists())
         self.assertTrue(existing.exists())
         self.assertFalse((self.owner.quarantine / existing.name).exists())
         with (patch.object(self.owner.scanner, "scan", side_effect=AssertionError("fresh evidence was not reused")),
               patch.object(screen, "precheck", side_effect=AssertionError("unexpected Hub download"))):
             self.assertTrue(self.owner.verify([safe])["artifacts_verified"])
+
+    def test_short_pattern_overlap_in_weights_requires_review(self) -> None:
+        content = bytearray(ggufmake.make(tensors=((32,),), plain=True))
+        header = gguf.parse(lambda size: bytes(content[:size]))
+        # Inert bytes inside the tensor. The GGUF structure remains valid.
+        start = header.data_start
+        content[start : start + 12] = b"ABCD\0\0\0\0TEST"
+        file, existing = self.local("tensor-match.gguf", bytes(content))
+        self.assertEqual(gguf.check_file(existing)[1], [])
+
+        outcome = self.owner.verify([file])
+
+        self.assertFalse(outcome["artifacts_verified"])
+        artifact = outcome["artifacts"][0]
+        self.assertEqual(artifact["state"], "findings")
+        self.assertEqual(artifact["malware_scan"]["findings"], ["short_pattern_overlap"])
+        self.assertEqual(artifact["malware_scan"]["covered_bytes"], file.size)
+        self.assertFalse((self.owner.quarantine / existing.name).exists())
+
+    def test_unsafe_structure_is_refused_even_with_a_pinned_digest(self) -> None:
+        cases = {
+            "padding": (ggufmake.make(dirty_padding=True), "should be padding"),
+            "trailing": (ggufmake.make(trailing=b"inert appended data"), "after the end"),
+            "template": (ggufmake.make(template="{{ 'powershell -enc TEST' }}"), "chat template"),
+        }
+        for name, (content, reason) in cases.items():
+            with self.subTest(name=name):
+                file, existing = self.local(f"{name}.gguf", content)
+                with patch.object(self.owner.scanner, "scan", side_effect=AssertionError("structural check skipped")):
+                    outcome = self.owner.verify([file])
+
+                self.assertFalse(outcome["artifacts_verified"])
+                artifact = outcome["artifacts"][0]
+                self.assertEqual(artifact["state"], "refused")
+                self.assertIn(reason, artifact["reason"])
+                self.assertNotIn("malware_scan", artifact)
+                self.assertFalse((self.owner.quarantine / existing.name).exists())
 
     def test_wrong_rule_digest_blocks_verification(self) -> None:
         file, existing = self.local("safe.gguf", ggufmake.make("benign"))
