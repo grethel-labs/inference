@@ -199,12 +199,31 @@ function renderDiscovered(list) {
   return el("div", {}, el("h3", {}, "Discovered revisions"), ...rows);
 }
 
+function renderVerification(verification) {
+  if (!verification || verification.state === "idle" || verification.state === "scanner_disabled") return null;
+  const items = (verification.artifacts || []).map((artifact) => {
+    const scan = artifact.malware_scan;
+    let summary = artifact.reason || artifact.state.replaceAll("_", " ");
+    if (scan?.state === "no_findings") summary = `No findings in this scan · ${scan.scanner} ${scan.scanner_version} · ${scan.rules_version}`;
+    else if (scan?.findings?.length) summary = `Findings · ${scan.findings.join(", ")}`;
+    else if (scan?.reason) summary = scan.reason;
+    return el("li", {}, el("code", {}, artifact.sha256), ` · ${summary}`);
+  });
+  return el("div", {},
+    el("h3", {}, "Artifact verification"),
+    el("p", {}, `${verification.repository} @ ${verification.revision.slice(0, 12)}…`),
+    el("p", {}, verification.state === "checking" ? "Checking selected artifacts" :
+      verification.artifacts_verified ? "Selected artifacts verified in quarantine" : verification.error || "Verification blocked"),
+    items.length ? el("ul", {}, ...items) : null);
+}
+
 function renderLocal(found, engines) {
   if (!found) {
     $("local").replaceChildren(...[enginePicker(engines), el("p", { class: "muted" }, "This gateway has no engine, or the engine has no control API.")].filter(Boolean));
     return;
   }
-  const busy = found.models.some((m) => m.download && m.download.state === "downloading");
+  const busy = found.models.some((m) => m.download && m.download.state === "downloading") ||
+    found.discovery_verification?.state === "checking";
   clearTimeout(polling);
   if (busy) polling = setTimeout(refresh, 3000);
   const memory = found.memory_mb ? `${Math.round(found.memory_mb / 1024)} GB memory` : "memory unknown";
@@ -237,6 +256,8 @@ function renderLocal(found, engines) {
   );
   const discovery = renderDiscovered(found.discovery || []);
   if (discovery) $("local").append(discovery);
+  const verification = renderVerification(found.discovery_verification);
+  if (verification) $("local").append(verification);
   const refused = Object.entries(found.refused || {});
   $("refused").replaceChildren(refused.length ? el("div", { class: "wrap" }, el("table", {},
     el("caption", {}, "Refused files"),

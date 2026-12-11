@@ -1,0 +1,15 @@
+{
+  "version": "1.25.0",
+  "wheels": {
+    "amd64": {
+      "url": "https://files.pythonhosted.org/packages/1f/30/7dc732c9d5d25a0e7b114cf97b4c330b9071a66dcd5b7b3fd6fc9a65bd0e/yara_x-1.25.0-cp39-abi3-manylinux_2_28_x86_64.whl",
+      "sha256": "89f2f7c4f2bf58808226d268a84272a24e29e53e87390512826b40a1fd5398a6",
+      "size": 10405172
+    },
+    "arm64": {
+      "url": "https://files.pythonhosted.org/packages/a0/19/1bc09534b7246f89f17fbc5c300512ee15eb6e73e8fa03f605003fb58552/yara_x-1.25.0-cp39-abi3-manylinux_2_28_aarch64.whl",
+      "sha256": "52eb13f9368a22e0611afe2b6ed99a5366f7cba30be062c63db704f55273ba92",
+      "size": 10278089
+    }
+  }
+}

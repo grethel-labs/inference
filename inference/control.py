@@ -39,8 +39,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from inference import discovery, files, malware, screen, table, templates
-from inference.config import PICKLE, File
+from inference import admission, discovery, files, malware, screen, table, templates
+from inference.config import PICKLE, File, Invalid
 from inference.render import ContainerPaths
 
 ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -85,7 +85,7 @@ def entry_files(entry: dict[str, Any]) -> list[File]:
 class Control:
     def __init__(self, paths: ContainerPaths, models: dict[str, dict[str, Any]], environment: list[str], gpu: bool,
                  fixed: bool, changed: Callable[[], None], scanner: malware.Scanner | None = None,
-                 hub_catalog: tuple[discovery.Source, ...] = ()) -> None:  # fmt: skip
+                 hub_catalog: tuple[discovery.Source, ...] = (), hub_ruleset: Path | None = None) -> None:  # fmt: skip
         self.paths = paths
         self.environment = environment  # the ids of INFERENCE_MODELS: not removed here
         self.gpu = gpu
@@ -95,6 +95,8 @@ class Control:
         self.table = {**models, **custom(paths)}
         self.screen = screen.Screen(paths.models, scanner)
         self.discovery = discovery.Catalog(hub_catalog, scanner)
+        self.hub_ruleset = hub_ruleset
+        self.verification: dict[str, Any] = {"state": "idle" if hub_ruleset else "scanner_disabled"}
         self.lock = threading.Lock()
         self.downloads: dict[str, dict[str, Any]] = {}
 
@@ -153,7 +155,41 @@ class Control:
         refused = {i: d for i, d in self.downloads.items() if d.get("state") == "failed" and i not in self.table}
         scan = self.screen.scanner.describe() if self.screen.scanner else {"enabled": False}
         return {"memory_mb": memory, "gpu": self.gpu, "fixed": self.fixed, "models": listed, "refused": refused,
-                "malware_scan": scan, "discovery": self.discovery.listed()}  # fmt: skip
+                "malware_scan": scan, "discovery": self.discovery.listed(),
+                "discovery_verification": self.verification}  # fmt: skip
+
+    def verify_discovered(self, given: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if self.hub_ruleset is None:
+            return 409, {"error": "configure the engine's approved YARA-X rules manifest first"}
+        names = given.get("files")
+        repository, revision = given.get("repository"), given.get("revision")
+        if (not isinstance(repository, str) or not isinstance(revision, str) or not isinstance(names, list)
+                or not 1 <= len(names) <= 16 or not all(isinstance(name, str) for name in names)):
+            return 400, {"error": "name an approved repository, immutable revision and a list of artifact paths"}
+        try:
+            manifest = self.discovery.manifest(repository, revision, names)
+            scanner = admission.Scanner(admission.Rules.load(self.hub_ruleset))
+        except Invalid as exc:
+            return 400, {"error": str(exc)}
+        except malware.Unavailable as exc:
+            return 409, {"error": str(exc)}
+        with self.lock:
+            if self.verification["state"] == "checking":
+                return 409, {"error": "the engine is already checking a discovered artifact manifest"}
+            waiting = {"state": "checking", "repository": repository, "revision": revision, "files": names}
+            self.verification = waiting
+        threading.Thread(target=self._verify_discovered, args=(manifest, scanner, waiting), daemon=True).start()
+        return 202, waiting
+
+    def _verify_discovered(self, manifest: list[File], scanner: admission.Scanner, waiting: dict[str, Any]) -> None:
+        try:
+            checked = admission.Admission(self.paths.models, scanner).verify(manifest)
+        except (OSError, RuntimeError) as exc:
+            checked = {"artifacts_verified": False, "error": str(exc)[:500]}
+        # The registry inventory does not say which artifact roles a runtime requires.
+        # Keep these bytes in quarantine pending a compatible, reviewed runtime manifest.
+        with self.lock:
+            self.verification = {**waiting, **checked, "state": "done", "installable": False}
 
     def add_from_hub(self, given: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """A GGUF file of Hugging Face: pinned (commit, size, SHA-256) before it is
@@ -314,14 +350,19 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(size) if size else b""
         if not self._allowed():
             return
+        try:
+            given = json.loads(raw or b"{}")
+        except ValueError:
+            given = {}
+        if not isinstance(given, dict):
+            given = {}
+        if self.path == "/control/v1/admission":
+            self._send(*self.server.control.verify_discovered(given))
+            return
         if self.path != "/control/v1/models":
             self._send(404, {"error": "no such endpoint"})
             return
-        try:
-            given = json.loads(raw or b"{}")
-            mid = str(given.get("id", ""))
-        except (ValueError, AttributeError):
-            given, mid = {}, ""
+        mid = str(given.get("id", ""))
         if isinstance(given, dict) and given.get("repository"):
             self._send(*self.server.control.add_from_hub(given))
             return

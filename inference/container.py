@@ -72,6 +72,7 @@ class Settings:
     control_clients: bool = False  # clients' keys may use the control API too
     malware_scan: bool | None = None  # INFERENCE_MALWARE_SCAN; None: as a mounted configuration says
     hub_catalog: tuple[discovery.Source, ...] = ()
+    hub_ruleset: Path | None = None
     table: Path = table.TABLE  # the model table; another one for tests or an own list
 
 
@@ -156,6 +157,7 @@ def settings(env: dict[str, str]) -> Settings:
         control_clients=env.get("INFERENCE_CONTROL_CLIENTS", "0") == "1",
         malware_scan=None if scan == "" else scan == "on",
         hub_catalog=discovery.sources(_list(env, "INFERENCE_HUB_CATALOG")),
+        hub_ruleset=Path(ruleset) if (ruleset := env.get("INFERENCE_HUB_RULESET")) else None,
         table=Path(env.get("INFERENCE_TABLE") or table.TABLE),
     )
 
@@ -459,7 +461,7 @@ class Supervisor:
 
         gpu = config.engine.backend == "vulkan" and gpu_visible()
         own = control.Control(self.paths, table.load(given.table), given.models, gpu, given.config_file is not None,
-                              changed, scanner_of(config, self.paths), given.hub_catalog)  # fmt: skip
+                              changed, scanner_of(config, self.paths), given.hub_catalog, given.hub_ruleset)  # fmt: skip
         store = self.tls()
         def clients() -> list[str]:
             return [v for name, v in keys.read(self.paths.keys).items() if name != keys.OWN]

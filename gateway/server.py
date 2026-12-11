@@ -478,12 +478,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise GatewayError(400, "only local models are loaded and unloaded; others need no switching",
                                    "not_local")  # fmt: skip
             found = source.switch(slug, switch.group(2) == "load")
-        elif path in ("/local/models", "/local/templates") or path.startswith("/local/models/"):
+        elif path in ("/local/models", "/local/templates", "/local/admission") or path.startswith("/local/models/"):
             if g.engine is None:
                 raise GatewayError(404, NO_ENGINE, "no_engine")
             which = (query.get("engine") or [""])[0] or None
             if (method, path) == ("GET", "/local/models"):
                 found = g.engine.table(which)
+            elif (method, path) == ("POST", "/local/admission"):
+                status, found = g.engine.control("POST", "/admission", self._body(), name=which)
+                self._send(status, found)
+                return status
             elif (method, path) == ("GET", "/local/templates"):
                 found = g.engine.control("GET", "/templates", name=which)[1]
             elif (method, path) == ("POST", "/local/models"):

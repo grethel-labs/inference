@@ -250,3 +250,21 @@ contain alternate variants as well as companion files. The inventory does not
 establish which artifacts the engine needs to load. Newly discovered revisions
 stay pending, with large artifacts marked as beyond ClamAV's whole-file limit.
 The installed model configuration continues to use its existing pins.
+
+An administrator can have the engine verify a reviewed list of GGUF artifact
+paths from a fresh repository inventory through `POST /control/v1/admission`
+or the gateway's `POST /admin/v1/local/admission`. Send the repository, immutable
+revision and array of file paths. Use `GET /admin/v1/local/models` to read
+`discovery_verification`. The engine reuses locally available files with matching
+pins, fetches missing files into quarantine, checks each GGUF and requires
+whole-file YARA-X coverage. It keeps the checked set in quarantine while engine
+compatibility and installability remain pending.
+
+The engine image contains pinned YARA-X. Set `INFERENCE_HUB_RULESET` to a
+read-only JSON manifest with `version` (rule release identifier), `published` (UTC
+date), `sha256` (digest of the adjacent `rules.yar`) and optional `max_age_days`
+(default 45). An operator may source rules from a maintained project such as
+[YARA Forge](https://github.com/YARAHQ/yara-forge/releases) after reviewing the
+release and individual rules' terms. The engine records the exact package
+identity and scan result. Only complete current evidence can be reused.
+Findings, missing rules, scanner errors and incomplete coverage block verification.
