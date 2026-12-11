@@ -252,9 +252,9 @@ stay pending, with large artifacts marked as beyond ClamAV's whole-file limit.
 The installed model configuration continues to use its existing pins.
 
 An administrator can have the engine verify a reviewed list of GGUF artifact
-paths from a fresh repository inventory through `POST /control/v1/admission`
-or the gateway's `POST /admin/v1/local/admission`. Send the repository, immutable
-revision and array of file paths. Use `GET /admin/v1/local/models` to read
+paths from a fresh repository inventory. Select them in the gateway's
+**Discovered revisions** list or submit the repository, immutable revision and
+file paths to `POST /admin/v1/local/admission` or `POST /control/v1/admission`. Use `GET /admin/v1/local/models` to read
 `discovery_verification`. The engine reuses locally available files with matching
 pins, fetches missing files into quarantine, checks each GGUF and requires
 whole-file YARA-X coverage. It keeps the checked set in quarantine while engine

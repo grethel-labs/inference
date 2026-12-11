@@ -176,25 +176,45 @@ function enginePicker(engines) {
   return el("label", {}, "Engine ", select);
 }
 
-function renderDiscovered(list) {
+function renderDiscovered(list, verification) {
   if (!list.length) return null;
   const scanState = {
     incomplete_coverage: "beyond ClamAV’s whole-file limit",
     scanner_disabled: "scanner disabled",
     pending: "scan pending",
   };
+  const enabled = verification && !["checking", "scanner_disabled"].includes(verification.state);
   const rows = list.map((candidate) => {
     const revision = candidate.revision ? `${candidate.revision.slice(0, 12)}…` : candidate.reference;
     const details = [candidate.checked_at, candidate.license, candidate.requirements?.architecture].filter(Boolean);
-    const artifacts = candidate.artifacts.map((artifact) => el("li", {},
-      el("code", {}, artifact.file),
-      artifact.size_bytes ? ` · ${(artifact.size_bytes / 1e9).toFixed(2)} GB` : " · missing size or hash",
-      ` · ${scanState[artifact.malware_scan.state]}`));
+    const canVerify = enabled && candidate.state === "fresh" && candidate.artifacts.some((file) => file.pin_state === "pinned");
+    const artifacts = candidate.artifacts.map((artifact) => {
+      const description = [
+        el("code", {}, artifact.file),
+        artifact.size_bytes ? ` · ${(artifact.size_bytes / 1e9).toFixed(2)} GB` : " · missing size or hash",
+        canVerify ? "" : ` · ${scanState[artifact.malware_scan.state]}`,
+      ];
+      return el("li", {}, canVerify && artifact.pin_state === "pinned"
+        ? el("label", {}, el("input", { type: "checkbox", name: "artifact", value: artifact.file }), ...description)
+        : el("span", {}, ...description));
+    });
+    const listing = artifacts.length ? el("ul", {}, ...artifacts) : null;
+    const action = canVerify ? el("form", { onsubmit: (event) => {
+      event.preventDefault();
+      const files = new FormData(event.currentTarget).getAll("artifact");
+      if (!files.length || files.length > 16) {
+        notice("Select between one and sixteen artifacts to verify.", true);
+        return;
+      }
+      act("Queue artifact verification", () => call("POST", ofEngine("/local/admission"), {
+        repository: candidate.repository, revision: candidate.revision, files,
+      }));
+    } }, listing, el("button", { type: "submit" }, "Verify selected artifacts")) : listing;
     return el("details", { class: "card" },
       el("summary", {}, `${candidate.repository} @ ${revision} (${candidate.state})`),
       el("p", {}, candidate.error || candidate.admission_reason),
       details.length ? el("p", {}, details.join(" · ")) : null,
-      artifacts.length ? el("ul", {}, ...artifacts) : null);
+      action);
   });
   return el("div", {}, el("h3", {}, "Discovered revisions"), ...rows);
 }
@@ -207,7 +227,9 @@ function renderVerification(verification) {
     if (scan?.state === "no_findings") summary = `No findings in this scan · ${scan.scanner} ${scan.scanner_version} · ${scan.rules_version}`;
     else if (scan?.findings?.length) summary = `Findings · ${scan.findings.join(", ")}`;
     else if (scan?.reason) summary = scan.reason;
-    return el("li", {}, el("code", {}, artifact.sha256), ` · ${summary}`);
+    const coverage = scan?.covered_bytes ? ` · ${scan.covered_bytes.toLocaleString()} bytes scanned` : "";
+    const when = scan?.scanned_at ? ` · ${new Date(scan.scanned_at).toLocaleString()}` : "";
+    return el("li", {}, el("code", {}, decodeURIComponent(artifact.url.split("/").pop())), ` · ${summary}${coverage}${when}`);
   });
   return el("div", {},
     el("h3", {}, "Artifact verification"),
@@ -254,7 +276,7 @@ function renderLocal(found, engines) {
       })),
     )),
   );
-  const discovery = renderDiscovered(found.discovery || []);
+  const discovery = renderDiscovered(found.discovery || [], found.discovery_verification);
   if (discovery) $("local").append(discovery);
   const verification = renderVerification(found.discovery_verification);
   if (verification) $("local").append(verification);
