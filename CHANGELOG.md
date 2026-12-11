@@ -6,13 +6,17 @@ a deprecation is listed under **Deprecated**, a removal (only in a major version
 **Removed**. Before 1.0.0, any release could change the configuration, the commands or
 the container's interface.
 
-## Unreleased
+## 1.3.0 (2026-12-11)
 
 - Discover pinned GGUF inventories for approved Hugging Face repositories and
   show their metadata and pending admission in the engine control API and gateway.
 - Refresh remote model listings periodically and on demand. Retain the last
   successful listing during provider failures with a visible stale status and
   identify public listings whose account access is unconfirmed.
+- Verified live Hugging Face metadata over the authenticated engine control API
+  and the remote catalogue against a signed-in Codex CLI. Per-account Ollama
+  Cloud verification and installation of discovered multi-artifact revisions
+  remain pending.
 
 ## 1.2.1 (2026-12-10)
 
