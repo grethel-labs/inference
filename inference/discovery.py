@@ -1,0 +1,153 @@
+"""Model registry metadata, separate from the installed model table."""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+from inference import malware, screen
+from inference.config import Invalid
+
+POLL_SECONDS = 900
+RETRY_SECONDS = 120
+METADATA_MAX = 4 * 2**20
+REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
+REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
+ARTIFACT = re.compile(r"[\w./+-]{1,255}\.(?:gguf|gguf_file)", re.IGNORECASE)
+SHA256 = re.compile(r"[0-9a-f]{64}")
+COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+@dataclass(frozen=True)
+class Source:
+    repository: str
+    reference: str
+    registry: str = "huggingface"
+
+
+def sources(entries: list[str]) -> tuple[Source, ...]:
+    found = []
+    for entry in entries:
+        repository, _, reference = entry.partition("@")
+        reference = reference or "main"
+        if not REPOSITORY.fullmatch(repository) or ".." in repository or not REVISION.fullmatch(reference):
+            raise Invalid("INFERENCE_HUB_CATALOG: use OWNER/REPOSITORY or OWNER/REPOSITORY@REVISION")
+        found.append(Source(repository, reference))
+    if len(found) > 10 or len(set(found)) != len(found):
+        raise Invalid("INFERENCE_HUB_CATALOG: up to ten distinct repository references")
+    return tuple(found)
+
+
+def huggingface(source: Source) -> dict[str, Any]:
+    """Get repository metadata, including Git LFS pins, through the registry API."""
+    repository, reference = source.repository, urllib.parse.quote(source.reference, safe="")
+    request = urllib.request.Request(f"{screen.HUB}/api/models/{repository}/revision/{reference}?blobs=true",
+                                     headers={"user-agent": "inference-service"})  # fmt: skip
+    try:
+        with screen._opener().open(request, timeout=20) as answer:
+            raw = answer.read(METADATA_MAX + 1)
+        if len(raw) > METADATA_MAX:
+            raise ValueError("metadata exceeds 4 MiB")
+        document = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Hugging Face metadata unavailable for {repository}") from exc
+    identity = document.get("id") if isinstance(document, dict) else None
+    if not isinstance(identity, str) or identity.casefold() != repository.casefold():
+        raise RuntimeError("Hugging Face did not confirm the approved repository")
+    revision = document.get("sha")
+    if not isinstance(revision, str) or not COMMIT.fullmatch(revision):
+        raise RuntimeError("Hugging Face returned no immutable revision")
+    if not isinstance(siblings := document.get("siblings"), list):
+        raise RuntimeError("Hugging Face returned no file inventory")
+
+    artifacts: list[dict[str, Any]] = []
+    for sibling in siblings:
+        path = sibling.get("rfilename") if isinstance(sibling, dict) else None
+        if not isinstance(path, str) or not ARTIFACT.fullmatch(path) or path.startswith("/") or ".." in path.split("/"):
+            continue
+        lfs = sibling.get("lfs")
+        size = lfs.get("size") if isinstance(lfs, dict) else None
+        digest = lfs.get("sha256") if isinstance(lfs, dict) else None
+        valid = type(size) is int and size > 0 and isinstance(digest, str) and SHA256.fullmatch(digest)
+        artifacts.append({"file": path, "size_bytes": size if valid else None, "sha256": digest if valid else None,
+                          "pin_state": "pinned" if valid else "missing"})  # fmt: skip
+
+    card = document.get("cardData")
+    gguf = document.get("gguf")
+    license_name = card.get("license") if isinstance(card, dict) else None
+    architecture = gguf.get("architecture") if isinstance(gguf, dict) else None
+    context = gguf.get("context_length") if isinstance(gguf, dict) else None
+    return {"revision": revision, "publisher": repository.split("/", 1)[0], "artifacts": artifacts,
+            "license": license_name if isinstance(license_name, str) else None,
+            "requirements": {"architecture": architecture if isinstance(architecture, str) else None,
+                             "context_tokens": context if type(context) is int and context > 0 else None,
+                             "cpu": None, "gpu": None, "memory_mb": None, "runtime": None}}  # fmt: skip
+
+
+PROVIDERS = {"huggingface": huggingface}
+
+
+class Catalog:
+    def __init__(self, approved: tuple[Source, ...], scanner: malware.Scanner | None) -> None:
+        self.approved = approved
+        self.scanner = scanner
+        self._data: dict[Source, dict[str, Any]] = {}
+        self._due: dict[Source, float] = {}
+        self._lock = threading.Lock()
+        self._stopping = threading.Event()
+
+    def refresh(self) -> None:
+        for source in self.approved:
+            if self._stopping.is_set() or time.monotonic() < self._due.get(source, 0):
+                continue
+            try:
+                entry = PROVIDERS[source.registry](source)
+            except RuntimeError as exc:
+                with self._lock:
+                    old = self._data.get(source)
+                    self._data[source] = {**(old or {}), "state": "stale" if old and old.get("checked_at")
+                                          else "unavailable", "error": str(exc)}  # fmt: skip
+                self._due[source] = time.monotonic() + RETRY_SECONDS
+            else:
+                with self._lock:
+                    self._data[source] = {**entry, "state": "fresh",
+                                          "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}  # fmt: skip
+                self._due[source] = time.monotonic() + POLL_SECONDS
+
+    def start(self) -> None:
+        if not self.approved:
+            return
+
+        def poll() -> None:
+            while not self._stopping.is_set():
+                self.refresh()
+                self._stopping.wait(30)
+
+        threading.Thread(target=poll, daemon=True, name="local-model-discovery").start()
+
+    def stop(self) -> None:
+        self._stopping.set()
+
+    def listed(self) -> list[dict[str, Any]]:
+        with self._lock:
+            snapshots = [(source, self._data.get(source, {"state": "pending"})) for source in self.approved]
+        return [{"registry": source.registry, "repository": source.repository, "reference": source.reference,
+                 **snapshot, "installable": False, "admission": "pending",
+                 "admission_reason": "Complete artifact set and engine compatibility await verification.",
+                 "artifacts": [self._artifact(f) for f in snapshot.get("artifacts", [])]}
+                for source, snapshot in snapshots]  # fmt: skip
+
+    def _artifact(self, artifact: dict[str, Any]) -> dict[str, Any]:
+        size = artifact["size_bytes"]
+        result = "pending"
+        if size is not None and size > malware.MAX_FILE:
+            result = "incomplete_coverage"
+        elif not self.scanner:
+            result = "scanner_disabled"
+        return {**artifact, "malware_scan": {"state": result, "scanner": "ClamAV" if self.scanner else None}}

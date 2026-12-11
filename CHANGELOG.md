@@ -6,6 +6,11 @@ a deprecation is listed under **Deprecated**, a removal (only in a major version
 **Removed**. Before 1.0.0, any release could change the configuration, the commands or
 the container's interface.
 
+## Unreleased
+
+- Discover pinned GGUF inventories for approved Hugging Face repositories and
+  show their metadata and pending admission in the engine control API and gateway.
+
 ## 1.2.1 (2026-12-10)
 
 - Reach separately wired engines through the gateway's configured HTTP proxy, so

@@ -55,9 +55,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.seen.append(("GET", self.path, self.headers.get("range")))
-        found = re.fullmatch(r"/api/models/([^/]+/[^/]+)/revision/([^/]+)", self.path)
+        found = re.fullmatch(r"/api/models/([^/]+/[^/]+)/revision/([^/?]+)(\?blobs=true)?", self.path)
         if found:
-            return self.send(200, {"id": found.group(1), "sha": COMMIT})
+            repo, _, blobs = found.groups()
+            siblings = []
+            if blobs:
+                for file, data in self.server.files.items():
+                    if file.startswith(repo + "/"):
+                        siblings.append({"rfilename": file.removeprefix(repo + "/"),
+                                         "lfs": {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}})
+            return self.send(200, {"id": repo, "sha": COMMIT, "siblings": siblings,
+                                   "cardData": {"license": "apache-2.0"}, "gguf": {"architecture": "qwen2"}})
         found = re.fullmatch(r"/([^/]+/[^/]+)/resolve/([0-9a-f]{40})/(.+)", self.path)
         data = self.server.files.get(f"{found.group(1)}/{found.group(3)}") if found else None
         if data is None:

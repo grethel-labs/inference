@@ -240,3 +240,13 @@ repository or a model file) found and refused, and a download refused when there
 no signatures. [scripts/ci-host.sh](../scripts/ci-host.sh) does the same on a host with
 the distribution's packages. ClamAV's CDN may rate-limit the CI runners; then the
 scripts say "NOT VERIFIED" and check only the refusal.
+
+## Registry candidates
+
+The engine polls the approved public Hugging Face references named by
+`INFERENCE_HUB_CATALOG`. Each result records the immutable commit, license and
+the Git LFS size and SHA-256 for each visible GGUF artifact. A repository can
+contain alternate variants as well as companion files. The inventory does not
+establish which artifacts the engine needs to load. Newly discovered revisions
+stay pending, with large artifacts marked as beyond ClamAV's whole-file limit.
+The installed model configuration continues to use its existing pins.

@@ -185,3 +185,8 @@ binds, `listen.allow_from` the relay, and `listen.names` the address clients use
 into the certificate). Found in that setup and fixed: bound to one address, `apply` checked
 itself on 127.0.0.1 and waited for ever; and GPU devices passed into a container can belong
 to a group not called `render`.
+
+Engine adapters and the adapters with a gateway and an engine accept the
+`hub_catalog` setting. Enter approved Hugging Face repository references
+separated by commas. Discovered revisions appear under **Local models** on the
+gateway management page when the engine control API is available.

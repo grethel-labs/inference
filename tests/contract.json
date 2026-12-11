@@ -339,6 +339,7 @@
   "INFERENCE_CONTROL_PORT",
   "INFERENCE_GO_BACK",
   "INFERENCE_HOST",
+  "INFERENCE_HUB_CATALOG",
   "INFERENCE_MALWARE_SCAN",
   "INFERENCE_MODELS",
   "INFERENCE_MODELS_MAX",
@@ -488,6 +489,11 @@
     "context": {
      "type": "number",
      "env": "INFERENCE_CONTEXT",
+     "service": "engine"
+    },
+    "hub_catalog": {
+     "type": "string",
+     "env": "INFERENCE_HUB_CATALOG",
      "service": "engine"
     },
     "malware_scan": {
@@ -651,6 +657,11 @@
     "context": {
      "type": "number",
      "env": "INFERENCE_CONTEXT",
+     "service": "engine"
+    },
+    "hub_catalog": {
+     "type": "string",
+     "env": "INFERENCE_HUB_CATALOG",
      "service": "engine"
     },
     "malware_scan": {
@@ -936,6 +947,10 @@
      "type": "number",
      "env": "INFERENCE_CONTEXT"
     },
+    "hub_catalog": {
+     "type": "string",
+     "env": "INFERENCE_HUB_CATALOG"
+    },
     "malware_scan": {
      "type": "select",
      "env": "INFERENCE_MALWARE_SCAN",
@@ -1008,6 +1023,10 @@
     "context": {
      "type": "number",
      "env": "INFERENCE_CONTEXT"
+    },
+    "hub_catalog": {
+     "type": "string",
+     "env": "INFERENCE_HUB_CATALOG"
     },
     "malware_scan": {
      "type": "select",
