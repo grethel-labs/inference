@@ -180,7 +180,9 @@ class Admission:
         with held.with_suffix(".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             try:
-                self._hold(file, held)
+                artifact["origin"] = self._hold(file, held)
+            except screen.Refused as exc:
+                return {**artifact, "state": "refused", "reason": str(exc)[:500]}
             except (OSError, RuntimeError) as exc:
                 return {**artifact, "state": "unavailable", "reason": str(exc)[:500]}
             try:
@@ -202,18 +204,19 @@ class Admission:
             return {**artifact, "state": "passed" if state == "no_findings" else state,
                     "checks": checks, "malware_scan": evidence}
 
-    def _hold(self, file: File, held: Path) -> None:
+    def _hold(self, file: File, held: Path) -> str:
         for local in (held, self.models / held.name):
             stat_before = local.lstat() if local.exists() else None
             if (stat_before and stat.S_ISREG(stat_before.st_mode) and stat_before.st_size == file.size
                     and files.sha256(local) == file.sha256):
                 if local != held:
                     os.link(local, held, follow_symlinks=False)
-                return
+                return "local"
             if local == held:
                 self._discard(held)
         screen.precheck(file)
         files.fetch(file, held)
+        return "registry"
 
     @staticmethod
     def _discard(held: Path) -> None:

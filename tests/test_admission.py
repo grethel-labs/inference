@@ -49,6 +49,7 @@ class AdmissionTests(unittest.TestCase):
             result = self.owner.verify([safe, bad])
         self.assertFalse(result["artifacts_verified"])
         verified, blocked = result["artifacts"]
+        self.assertEqual((verified["origin"], blocked["origin"]), ("local", "local"))
         self.assertEqual(verified["malware_scan"]["state"], "no_findings")
         self.assertEqual(verified["malware_scan"]["covered_bytes"], safe.size)
         self.assertEqual(blocked["malware_scan"]["state"], "findings")
