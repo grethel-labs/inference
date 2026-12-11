@@ -33,7 +33,8 @@ from pathlib import Path
 from typing import Any
 
 from gateway import tools
-from gateway.common import QUOTA, GatewayError, Lane, Model, Relay, Source, completion, limited, log, text_of
+from gateway.common import QUOTA, GatewayError, Lane, Model, Relay, completion, limited, log, text_of
+from gateway.discovery import RemoteSource
 from gateway.settings import Settings
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78]")
@@ -41,6 +42,7 @@ URL = re.compile(r"https://[^\s\"'<>\x1b]+")
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,120}")
 SIGN_IN_WAIT = 45.0  # seconds a sign-in may take to show its address
 SIGN_IN_KEEP = 900.0  # seconds a started sign-in waits for its owner
+GOOGLE_AUTH = re.compile(r"authentication required|not (signed|logged) in|sign in|unauthenticated|401", re.I)
 PROMPT_MAX = 120_000  # bytes of conversation for a tool that takes it as an argument
 
 
@@ -140,12 +142,13 @@ class Pending:
             self.master = None
 
 
-class Backend(Source):
+class Backend(RemoteSource):
     cls = "subscription"
     parallel = 1
     tools = False  # whether requests with tools are passed on
 
     def __init__(self, settings: Settings) -> None:
+        super().__init__()
         self.s = settings
         self.lane = Lane(self.parallel, settings.queue)
         self.lock = threading.Lock()
@@ -178,6 +181,8 @@ class Backend(Source):
             found = dict(cached[1])
         else:
             found = {"name": self.name, "label": self.label, **self.check()}
+            if cached and any(found.get(k) != cached[1].get(k) for k in ("account", "signed_in")):
+                self.invalidate_catalog()
             self._status = (time.monotonic(), found)
             found = dict(found)
         if self.pending is not None and self.pending.alive():
@@ -186,6 +191,7 @@ class Backend(Source):
 
     def forget_status(self) -> None:
         self._status = None
+        self.invalidate_catalog()
 
     def signed_in(self) -> bool:
         return bool(self.status().get("signed_in"))
@@ -194,7 +200,7 @@ class Backend(Source):
         return self.signed_in()
 
     def describe(self) -> dict[str, Any]:
-        return {**self.status(), "class": self.cls, "ready": self.signed_in()}
+        return {**self.status(), "class": self.cls, "ready": self.signed_in(), "catalog": self.describe_catalog()}
 
     def stop(self) -> None:
         with self.lock:
@@ -255,9 +261,6 @@ class Backend(Source):
     def check(self) -> dict[str, Any]:
         raise NotImplementedError
 
-    def models(self) -> list[Model]:
-        raise NotImplementedError
-
     def chat(self, slug: str | None, body: dict[str, Any], deadline: float) -> dict[str, Any] | Relay:
         raise NotImplementedError
 
@@ -311,10 +314,6 @@ class Codex(Backend):
     name = "codex"
     label = "ChatGPT (Codex)"
 
-    def __init__(self, settings: Settings) -> None:
-        super().__init__(settings)
-        self._models: tuple[float, list[Model]] | None = None
-
     def installed(self) -> bool:
         return self.s.codex.exists()
 
@@ -335,28 +334,34 @@ class Codex(Backend):
         account = said.removeprefix("Logged in using ").strip() if said.startswith("Logged in using") else said
         return {"signed_in": True, "account": account or "signed in"}
 
-    def models(self) -> list[Model]:
-        cached = self._models
-        if cached and time.monotonic() - cached[0] < 600:
-            return cached[1]
+    def configured_models(self) -> list[Model]:
+        return [Model("codex:default", self.name, self.cls)]
+
+    def discover(self) -> list[Model]:
         done = run(self.argv("debug", "models"), self.codex_env(), 60, label="codex debug models")
+        if done.returncode != 0:
+            raise GatewayError(502, "Codex could not list models", "catalog_unavailable")
+        try:
+            catalog = json.loads(done.stdout)
+        except ValueError as exc:
+            raise GatewayError(502, "Codex returned an invalid model listing", "catalog_unavailable") from exc
+        entries = catalog.get("models") if isinstance(catalog, dict) else None
+        if not isinstance(entries, list):
+            raise GatewayError(502, "Codex returned an invalid model listing", "catalog_unavailable")
         listed: list[Model] = []
-        if done.returncode == 0:
-            try:
-                catalog = json.loads(done.stdout)
-            except ValueError:
-                catalog = {}
-            for entry in catalog.get("models", []) if isinstance(catalog, dict) else []:
-                if not isinstance(entry, dict) or entry.get("visibility") != "list" or not entry.get("slug"):
-                    continue
-                window = entry.get("context_window")
-                share = entry.get("effective_context_window_percent") or 100
-                context = int(window * share / 100) if isinstance(window, int) else None
-                listed.append(Model(f"codex:{entry['slug']}", self.name, self.cls, context))
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("visibility") != "list":
+                continue
+            slug = entry.get("slug")
+            if not isinstance(slug, str) or not SLUG.fullmatch(slug):
+                continue
+            window = entry.get("context_window")
+            share = entry.get("effective_context_window_percent")
+            context = int(window * (share if isinstance(share, int) and 0 < share <= 100 else 100) / 100) if (
+                isinstance(window, int) and window > 0) else None
+            listed.append(Model(f"codex:{slug}", self.name, self.cls, context))
         known = [m.context for m in listed if m.context]
-        found = [Model("codex:default", self.name, self.cls, min(known) if known else None), *listed]
-        self._models = (time.monotonic(), found)
-        return found
+        return [Model("codex:default", self.name, self.cls, min(known) if known else None), *listed]
 
     def chat(self, slug: str | None, body: dict[str, Any], deadline: float) -> dict[str, Any]:
         if body.get("tools"):
@@ -424,11 +429,11 @@ def google_address(text: str) -> dict[str, Any] | None:
 class Google(Backend):
     name = "gemini"
     label = "Gemini (Google Antigravity CLI)"
+    catalog_seconds = 300
 
     def __init__(self, settings: Settings) -> None:
         super().__init__(settings)
         self.status_seconds = 120.0
-        self._models: tuple[float, list[Model]] | None = None
 
     @property
     def binary(self) -> Path:
@@ -457,11 +462,15 @@ class Google(Backend):
     def check(self) -> dict[str, Any]:
         if not self.installed():
             return {"signed_in": False}
-        done = self._models_run()
-        slugs = self._slugs(done.stdout)
-        if done.returncode != 0 or not slugs:
+        try:
+            done = self._models_run()
+        except GatewayError:
+            return dict(self._status[1]) if self._status else {"signed_in": False}
+        if done.returncode == 0 and self._slugs(done.stdout):
+            return {"signed_in": True}
+        if GOOGLE_AUTH.search(done.stderr + done.stdout):
             return {"signed_in": False}
-        return {"signed_in": True}
+        return dict(self._status[1]) if self._status else {"signed_in": False}
 
     @staticmethod
     def _slugs(text: str) -> list[str]:
@@ -475,15 +484,15 @@ class Google(Backend):
                 found.append(word)
         return list(dict.fromkeys(found))
 
-    def models(self) -> list[Model]:
-        cached = self._models
-        if cached and time.monotonic() - cached[0] < 300:
-            return cached[1]
+    def configured_models(self) -> list[Model]:
+        return [Model("gemini:default", self.name, self.cls)]
+
+    def discover(self) -> list[Model]:
         done = self._models_run()
-        found = [Model("gemini:default", self.name, self.cls),
-                 *(Model(f"gemini:{s}", self.name, self.cls) for s in self._slugs(done.stdout))]  # fmt: skip
-        self._models = (time.monotonic(), found)
-        return found
+        slugs = self._slugs(done.stdout)
+        if done.returncode != 0 or not slugs:
+            raise GatewayError(502, "Google Antigravity CLI could not list models", "catalog_unavailable")
+        return [*self.configured_models(), *(Model(f"gemini:{s}", self.name, self.cls) for s in slugs)]
 
     def chat(self, slug: str | None, body: dict[str, Any], deadline: float) -> dict[str, Any]:
         if body.get("tools"):
@@ -513,7 +522,7 @@ class Google(Backend):
                 break
         if done.returncode != 0 or not said:
             why = tail(f"{error}\n{done.stderr}")
-            if re.search(r"authentication required|not (signed|logged) in|sign in|unauthenticated|401", why, re.I):
+            if GOOGLE_AUTH.search(why):
                 self.forget_status()
                 raise not_signed_in(self)
             if QUOTA.search(why):
@@ -609,6 +618,8 @@ class Ollama(Backend):
 
     name = "ollama"
     label = "Ollama (signed in)"
+    catalog_seconds = 3600
+    catalog_access = "unconfirmed"
     parallel = 4
     tools = True
 
@@ -616,7 +627,6 @@ class Ollama(Backend):
         super().__init__(settings)
         self.server: subprocess.Popen[bytes] | None = None
         self.local = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # loopback, never a proxy
-        self._catalog: tuple[float, list[str]] | None = None
         self.started = threading.Lock()
 
     @property
@@ -679,27 +689,30 @@ class Ollama(Backend):
         try:
             code, me = self.call("/api/me")
         except (OSError, GatewayError) as exc:
-            return {"signed_in": False, "error": str(exc)[:200]}
+            last = self._status[1] if self._status else {"signed_in": False}
+            return {**last, "error": str(exc)[:200]}
+        if code >= 500 and self._status:
+            return {**self._status[1], "error": f"Ollama account check answered {code}"}
         if code == 200 and isinstance(me, dict) and me.get("name"):
             return {"signed_in": True, "account": str(me["name"])}
         return {"signed_in": False}
 
-    def models(self) -> list[Model]:
-        cached = self._catalog
-        if not cached or time.monotonic() - cached[0] > 3600:
-            names: list[str] = []
-            try:  # the public list of cloud models; through the proxy, if there is one
-                with urllib.request.urlopen(self.s.ollama_catalog, timeout=20) as answer:  # noqa: S310
-                    catalog = json.loads(answer.read())
-                names = [str(m["name"]) for m in catalog.get("models", []) if isinstance(m, dict) and m.get("name")]
-            except (OSError, ValueError, AttributeError) as exc:
-                log(f"gateway: the list of Ollama's cloud models could not be read: {exc}")
-                if cached:
-                    names = cached[1]
-            cached = (time.monotonic(), names)
-            if names:
-                self._catalog = cached
-        return [Model(f"ollama:{n}", self.name, self.cls, tools=True) for n in cached[1]]
+    def discover(self) -> list[Model]:
+        try:
+            with urllib.request.urlopen(self.s.ollama_catalog, timeout=20) as answer:  # noqa: S310
+                catalog = json.loads(answer.read())
+        except (OSError, ValueError) as exc:
+            raise GatewayError(502, "Ollama could not list cloud models", "catalog_unavailable") from exc
+        entries = catalog.get("models") if isinstance(catalog, dict) else None
+        if not isinstance(entries, list):
+            raise GatewayError(502, "Ollama returned an invalid model listing", "catalog_unavailable")
+        names: list[str] = []
+        for entry in entries:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not SLUG.fullmatch(name):
+                raise GatewayError(502, "Ollama returned an invalid model id", "catalog_unavailable")
+            names.append(name)
+        return [Model(f"ollama:{n}", self.name, self.cls, tools=True) for n in dict.fromkeys(names)]
 
     def chat(self, slug: str | None, body: dict[str, Any], deadline: float) -> Relay:
         if not slug:

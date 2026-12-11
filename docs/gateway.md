@@ -310,3 +310,16 @@ key lets the gateway change its models only if the engine says so
 | `HTTPS_PROXY`, `NO_PROXY` | the allowlist proxy for every connection out; passed on to the CLIs |
 
 Every interface with its standard, and what stays stable: [interfaces.md](interfaces.md).
+
+### Refresh remote model listings
+
+The gateway refreshes connected cloud and subscription listings periodically and
+rechecks after sign-in or connection replacement. An administrator can also
+select **Refresh models** on the management page. If a listing fails, its last
+successful result stays visible and marked stale until the next successful
+refresh. Stale models remain available by explicit ID subject to provider
+access. Aliases skip stale listings. Ollama Cloud's public catalogue and cloud
+APIs without a verified account-specific listing use **Unconfirmed access**.
+OpenRouter is refreshed through its account-filtered model listing. Selecting a model still depends
+on the provider's account permissions and quotas. A refresh only requests
+metadata, and hosted models are not downloaded or scanned locally.

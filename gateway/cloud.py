@@ -36,7 +36,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from gateway.common import ERRORS, RESERVED, GatewayError, Lane, Model, Relay, Source, completion, text_of
+from gateway.common import ERRORS, RESERVED, GatewayError, Lane, Model, Relay, completion, text_of
+from gateway.discovery import RemoteSource
 from gateway.settings import Settings
 from inference.files import write
 
@@ -240,10 +241,12 @@ def from_ollama(found: dict[str, Any], model: str) -> dict[str, Any]:
 # -- connections -------------------------------------------------------------------------------
 
 
-class Connection(Source):
+class Connection(RemoteSource):
     cls = "cloud"
 
     def __init__(self, entry: dict[str, Any], key: str, settings: Settings) -> None:
+        super().__init__()
+        self.entry = entry
         self.name = entry["id"]
         self.kind = entry["kind"]
         self.label = entry.get("label") or entry["id"]
@@ -252,8 +255,12 @@ class Connection(Source):
         self.key = key
         self.context = _context(entry.get("ca_pem") or "")
         self.lane = Lane(4, settings.queue + 4)
-        self._models: tuple[float, list[Model]] | None = None
-        self.error = ""
+        # Arbitrary compatible endpoints and Ollama tags may report a generic list
+        # even when the request uses the connection's key.
+        hostname = urllib.parse.urlsplit(self.base).hostname
+        account_catalogs = {"api.anthropic.com", "api.openai.com", "api.mistral.ai", "openrouter.ai", "eu.openrouter.ai"}
+        self.router_catalog = self.kind == "openai" and hostname in {"openrouter.ai", "eu.openrouter.ai"}
+        self.catalog_access = "account" if hostname in account_catalogs and self.kind != "ollama-cloud" else "unconfirmed"
 
     def headers(self) -> dict[str, str]:
         if self.kind == "anthropic":
@@ -264,34 +271,61 @@ class Connection(Source):
         return bool(self.key)
 
     def describe(self) -> dict[str, Any]:
-        found = {**super().describe(), "kind": self.kind, "base_url": self.base, "models": self.only or None}
-        if self.error:
-            found["error"] = self.error
+        catalog = self.describe_catalog()
+        found = {**super().describe(), "kind": self.kind, "base_url": self.base, "models": self.only or None,
+                 "catalog": catalog}  # fmt: skip
+        if catalog.get("error"):
+            found["error"] = catalog["error"]
         return found
 
-    def offers(self, model_id: str) -> bool | None:
-        found = super().offers(model_id)
-        return None if self.error else found
+    def _models_for(self, ids: list[str]) -> list[Model]:
+        return [Model(f"{self.name}:{i}", self.name, self.cls, tools=True) for i in dict.fromkeys(ids)]
 
-    def models(self) -> list[Model]:
-        cached = self._models
-        if cached and time.monotonic() - cached[0] < 600:
-            return cached[1]
-        path = {"openai": "/models", "anthropic": "/v1/models?limit=1000", "ollama-cloud": "/api/tags"}[self.kind]
-        status, found = _json(self.base + path, self.headers(), timeout=20, context=self.context)
-        if status != 200:
-            self.error = f"listing models answered {status}: {_reason(found)}".strip(": ")
-            ERRORS.add(self.name, self.error)
-            ids = self.only
-        else:
-            self.error = ""
-            entries = found.get("data") if self.kind != "ollama-cloud" else found.get("models")
-            ids = [str(e.get("id") or e.get("name")) for e in entries or [] if isinstance(e, dict)]
-            if self.only:
-                ids = [i for i in self.only if i in ids] or self.only
-        listed = [Model(f"{self.name}:{i}", self.name, self.cls, tools=True) for i in ids if i]
-        self._models = (time.monotonic(), listed)
-        return listed
+    def configured_models(self) -> list[Model]:
+        return self._models_for(self.only)
+
+    def discover(self) -> list[Model]:
+        route = {"openai": "/models", "anthropic": "/v1/models?limit=1000", "ollama-cloud": "/api/tags"}[self.kind]
+        if self.router_catalog:
+            route = "/models/user"
+        entries_key = "models" if self.kind == "ollama-cloud" else "data"
+        models: dict[str, Model] = {}
+        cursors: set[str] = set()
+        path = route
+        while True:
+            try:
+                status, found = _json(self.base + path, self.headers(), timeout=20, context=self.context)
+            except GatewayError as exc:
+                raise GatewayError(502, "the provider's model listing did not answer", "catalog_unavailable") from exc
+            if status != 200:
+                raise GatewayError(502, f"listing models answered {status}", "catalog_unavailable")
+            entries = found.get(entries_key) if isinstance(found, dict) else None
+            if not isinstance(entries, list):
+                raise GatewayError(502, "the provider returned an invalid model listing", "catalog_unavailable")
+            for entry in entries:
+                model_id = (entry.get("id") or entry.get("name")) if isinstance(entry, dict) else None
+                if not isinstance(model_id, str) or not model_id:
+                    raise GatewayError(502, "the provider returned an invalid model id", "catalog_unavailable")
+                context = entry.get("context_length") or entry.get("max_context_length")
+                supported = entry.get("supported_parameters")
+                model_tools = "tools" in supported if isinstance(supported, list) else True
+                features = entry.get("capabilities")
+                if isinstance(features, dict) and isinstance(features.get("function_calling"), bool):
+                    model_tools = features["function_calling"]
+                models[model_id] = Model(f"{self.name}:{model_id}", self.name, self.cls,
+                                         context if isinstance(context, int) and not isinstance(context, bool)
+                                         and context > 0 else None, tools=model_tools)  # fmt: skip
+            if self.kind != "anthropic" or not found.get("has_more"):
+                break
+            cursor = found.get("last_id")
+            if not isinstance(cursor, str) or not cursor or cursor in cursors or len(cursors) >= 9:
+                raise GatewayError(502, "the provider's model listing did not finish paging", "catalog_unavailable")
+            cursors.add(cursor)
+            path = route + "&" + urllib.parse.urlencode({"after_id": cursor})
+        if not self.only:
+            return list(models.values())
+        return [models.get(i) or Model(f"{self.name}:{i}", self.name, self.cls, tools=True)
+                for i in dict.fromkeys(self.only) if i in models or self.catalog_access == "unconfirmed"]
 
     def chat(self, slug: str | None, body: dict[str, Any], deadline: float) -> dict[str, Any] | Relay:
         if not slug:
@@ -355,7 +389,9 @@ class Connections:
             except (ValueError, KeyError) as exc:
                 broken[entry["id"]] = str(exc)
                 continue
-            live[entry["id"]] = Connection(entry, key, self.s)
+            current = self.live.get(entry["id"])
+            live[entry["id"]] = current if current is not None and current.entry == entry else (
+                Connection(entry, key, self.s))
         self.live, self.broken = live, broken
 
     def describe(self) -> list[dict[str, Any]]:

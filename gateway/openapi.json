@@ -155,6 +155,29 @@
      "scored_by": {
       "type": "string",
       "description": "Management API only: table, heuristic or admin."
+     },
+     "catalog_state": {
+      "enum": [
+       "fresh",
+       "stale",
+       "unavailable"
+      ],
+      "description": "Freshness of a remote model listing."
+     },
+     "catalog_access": {
+      "enum": [
+       "account",
+       "unconfirmed"
+      ],
+      "description": "Whether the listing comes from an account-specific source."
+     },
+     "catalog_checked_at": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time",
+      "description": "Time of the last successful remote refresh."
      }
     }
    },
@@ -948,6 +971,55 @@
        ]
       },
       "description": "The farthest class to list; it includes the nearer ones (local < subscription < cloud). The model API's default is GATEWAY_DEFAULT_SCOPE (local unless set); the management API's default is cloud. The model API never shows more than the key's scope (GATEWAY_KEY_SCOPE)."
+     }
+    ],
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/models/refresh": {
+   "post": {
+    "summary": "Refresh the model listing of one connected remote source",
+    "tags": [
+     "management"
+    ],
+    "responses": {
+     "200": {
+      "description": "Listing state after the refresh attempt",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Any"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "source",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Subscription backend or cloud connection ID."
      }
     ],
     "security": [

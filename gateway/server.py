@@ -40,6 +40,7 @@ from gateway.cloud import PRESETS, Connections
 from gateway.common import CLASSES, ERRORS, GatewayError, Model, Relay, Source, chunks, log, within
 from gateway.emergency import Emergency
 from gateway.local import Engines
+from gateway.discovery import RemoteSource
 from gateway.settings import Settings
 from gateway.subscription import KINDS, SLUG, Backend
 
@@ -68,6 +69,7 @@ class Gateway:
         self.catalog = Catalog(settings.state)
         self.limits: dict[str, dict[str, Any]] = {}  # source: the last limit it reported
         self.emergency = Emergency(self)
+        self._catalog_stopped = threading.Event()
 
     def sources(self) -> list[Source]:
         found: list[Source] = [self.engine] if self.engine else []
@@ -166,9 +168,12 @@ class Gateway:
                 ERRORS.add(source.name, exc.message)
                 log(f"gateway: models of {source.name}: {exc.message}")
         shown = [m for m in found if m.visible]
-        if shown:  # a loaded local model, else the first one offered
-            first = next((n for n, m in enumerate(shown) if m.loaded), 0)
-            shown[first] = shown[first].but(default=True)
+        if shown:
+            first = next((n for n, m in enumerate(shown) if m.loaded), None)
+            if first is None:
+                first = next((n for n, m in enumerate(shown) if m.catalog_state != "stale"), None)
+            if first is not None:
+                shown[first] = shown[first].but(default=True)
         listed = (shown + [m for m in found if not m.visible]) if hidden else shown
         if with_aliases:
             listed += self.catalog.aliases(shown, scope, [(s.name if s is not self.engine else "local", s.cls)
@@ -178,7 +183,7 @@ class Gateway:
     def status(self) -> dict[str, Any]:
         return {
             "version": inference.__version__,
-            "features": ["emergency"],
+            "features": ["emergency", "catalog-refresh"],
             "emergency": self.emergency.describe(),
             "scopes": {"default": self.s.default_scope, "key": self.s.key_scope},
             "engine": self.describe(self.engine) if self.engine else None,
@@ -187,7 +192,35 @@ class Gateway:
                             for c in self.connections.describe()],
         }
 
+    def refresh_catalog(self, name: str) -> dict[str, Any]:
+        source = self.source(name)
+        if not isinstance(source, RemoteSource):
+            raise GatewayError(404, "choose a subscription backend or cloud connection", "unknown_catalog")
+        if not source.ready():
+            raise GatewayError(409, f"{source.label} must be connected before refreshing models", "catalog_not_ready")
+        source.models(force=True)
+        return {"source": source.name, "catalog": source.describe_catalog()}
+
+    def start_catalog_refresh(self) -> None:
+        def refresh() -> None:
+            while not self._catalog_stopped.is_set():
+                for source in self.sources():
+                    if self._catalog_stopped.is_set():
+                        return
+                    if isinstance(source, RemoteSource):
+                        try:
+                            if source.ready():
+                                source.models()
+                        except GatewayError as exc:
+                            ERRORS.add(source.name, exc.message)
+                        except OSError:
+                            ERRORS.add(source.name, "the account status could not be read")
+                self._catalog_stopped.wait(30)
+
+        threading.Thread(target=refresh, daemon=True, name="model-catalog-refresh").start()
+
     def stop(self) -> None:
+        self._catalog_stopped.set()
         self.emergency.stop()
         for source in self.sources():
             source.stop()
@@ -433,6 +466,8 @@ class Handler(BaseHTTPRequestHandler):
             scope = scope_of(query, "cloud")
             listed = g.models(scope, with_aliases=True, hidden=True)
             found = {"scope": scope, "floor": g.catalog.floor, "models": [m.managed() for m in listed]}
+        elif (method, path) == ("POST", "/models/refresh"):
+            found = g.refresh_catalog((query.get("source") or [""])[0])
         elif method == "POST" and (chosen := re.fullmatch(r"/models/(.+)/settings", path)):
             found = g.catalog.choose(chosen.group(1), self._body())
         elif method == "POST" and (checked := re.fullmatch(r"/models/(.+)/check", path)):

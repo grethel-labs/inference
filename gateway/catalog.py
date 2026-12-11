@@ -149,7 +149,7 @@ class Catalog:
     # -- aliases --------------------------------------------------------------------------
 
     def pick(self, candidates: list[Model], tier: str) -> Model | None:
-        usable = [m for m in candidates if m.in_aliases and m.visible and m.available]
+        usable = [m for m in candidates if m.in_aliases and m.visible and m.available and m.catalog_state != "stale"]
         if not usable:
             return None
 

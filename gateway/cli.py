@@ -193,6 +193,7 @@ class Supervisor:
                 log(f"gateway: {exc.message}")
         server = serve(gateway, str(store.cert), str(store.key))
         gateway.emergency.start()
+        gateway.start_catalog_refresh()
         signal.signal(signal.SIGTERM, lambda *_: self.stopping.set())
         signal.signal(signal.SIGINT, lambda *_: self.stopping.set())
         run_in_thread(server)

@@ -308,6 +308,22 @@ $("hub-form").addEventListener("submit", async (event) => {
 
 // -- subscriptions -------------------------------------------------------------------
 
+function refreshModels(source) {
+  return el("button", { type: "button", onclick: () => act(
+    `Refresh models for ${source.label || source.name}`,
+    () => call("POST", `/models/refresh?source=${encodeURIComponent(source.name)}`)) }, "Refresh models");
+}
+
+function catalogStatus(catalog) {
+  if (!catalog) return null;
+  const text = catalog.state === "stale" ? "Model listing is stale" :
+    catalog.state === "fresh" ? "Model listing refreshed" : "Model listing unavailable";
+  return el("div", { class: "hint" },
+    text, catalog.checked_at ? ` (${new Date(catalog.checked_at).toLocaleString()})` : "",
+    catalog.state !== "unavailable" && catalog.access === "unconfirmed" ? ". Unconfirmed access." : "",
+    catalog.error ? `. ${catalog.error}` : "");
+}
+
 function renderSubs(list) {
   $("subs").replaceChildren(...list.map((b) => {
     const signIn = async () => {
@@ -331,9 +347,11 @@ function renderSubs(list) {
       el("p", {}, b.signed_in ? el("span", { class: "good" }, `Signed in${b.account ? ` as ${b.account}` : ""}`) : "Not signed in"),
       b.limited ? el("p", { class: "bad" }, `Limit reached since ${b.limited.since}: ${b.limited.message}`) : null,
       b.error ? el("p", { class: "bad" }, b.error) : null,
+      b.signed_in ? catalogStatus(b.catalog) : null,
       el("div", { class: "row" },
         b.signed_in ? el("button", { type: "button", onclick: () => act(`Sign out of ${b.label}`, () => call("POST", `/subscriptions/${b.name}/sign-out`)) }, "Sign out")
-          : el("button", { type: "button", onclick: signIn }, "Sign in")));
+          : el("button", { type: "button", onclick: signIn }, "Sign in"),
+        b.signed_in && b.catalog ? refreshModels(b) : null));
   }));
   if (!list.length) $("subs").append(el("p", { class: "muted" }, "No subscription backend is enabled."));
 }
@@ -350,8 +368,8 @@ function renderCloud(list) {
       el("th", { scope: "row" }, el("code", {}, c.name)),
       el("td", {}, c.kind || "–"),
       el("td", {}, c.base_url || "–"),
-      el("td", { class: c.error || c.limited ? "bad" : "good" }, c.error || (c.limited ? `limit reached: ${c.limited.message}` : "ready")),
-      el("td", {}, el("button", { type: "button", onclick: () => { if (confirm(`Remove ${c.name} and its key?`)) act(`Remove ${c.name}`, () => call("DELETE", `/connections/${c.name}`)); } }, "Remove")),
+      el("td", { class: c.error || c.limited ? "bad" : "good" }, c.limited ? `limit reached: ${c.limited.message}` : (c.catalog ? "Connected" : c.error || "ready"), catalogStatus(c.catalog)),
+      el("td", {}, c.ready && c.catalog ? refreshModels(c) : null, el("button", { type: "button", onclick: () => { if (confirm(`Remove ${c.name} and its key?`)) act(`Remove ${c.name}`, () => call("DELETE", `/connections/${c.name}`)); } }, "Remove")),
     ))),
   )) : el("p", { class: "muted" }, "No cloud connection yet."));
 }

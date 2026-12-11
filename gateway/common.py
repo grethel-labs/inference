@@ -76,6 +76,10 @@ class Model:
     size: int | None = None  # bytes on disk, local models only
     memory_mb: int | None = None  # what it needs to run, local models only
 
+    catalog_state: str = ""
+    catalog_access: str = ""
+    catalog_checked_at: str | None = None
+
     def listed(self) -> dict[str, Any]:
         """An entry of `GET /v1/models`: OpenAI's fields, then the gateway's own."""
         found: dict[str, Any] = {
@@ -96,6 +100,9 @@ class Model:
             found["size_bytes"] = self.size
         if self.memory_mb is not None:
             found["memory_mb"] = self.memory_mb
+        if self.catalog_state:
+            found.update(catalog_state=self.catalog_state, catalog_access=self.catalog_access,
+                         catalog_checked_at=self.catalog_checked_at)  # fmt: skip
         if self.default:
             found["default"] = True
         if self.performance is not None:

@@ -77,6 +77,7 @@ The model API (`GET /v1/models`, `POST /v1/chat/completions`; `/models` and
 /health`, and the management API under `/admin/v1/` are described in
 [gateway.md](gateway.md) and, field by field, in [gateway/openapi.json](../gateway/openapi.json):
 `GET /admin/v1/status`, `/admin/v1/health`, `/admin/v1/errors`, `/admin/v1/models`,
+`POST /admin/v1/models/refresh?source={name}`,
 `POST /admin/v1/models/{id}/settings`, `/admin/v1/models/{id}/check`,
 `/admin/v1/models/{id}/load`, `/admin/v1/models/{id}/unload`, `POST /admin/v1/engine/trust`,
 `GET`/`POST /admin/v1/local/models`, `DELETE /admin/v1/local/models/{id}`,
@@ -112,6 +113,9 @@ with the HTTP status. The message says what to do; the `code` is stable:
 | `context_length_exceeded` | 400 | the conversation is longer than the backend takes |
 | `model_not_found`, `model_hidden` | 404 | the model is gone, or hidden by the administrator |
 | `not_found`, `unknown_backend`, `no_engine` | 404 | no such route, subscription backend, or engine |
+| `unknown_catalog` | 404 | refresh needs a subscription backend or cloud connection name |
+| `catalog_not_ready` | 409 | connect the account or provider before refreshing |
+| `catalog_unavailable` | 502 | the provider model listing could not be read |
 | `not_local` | 400 | load and unload are for local models |
 | `request_too_large` | 413 | a body over 8 MiB |
 | `method_not_allowed` | 405 | `/admin/v1/session` takes POST and DELETE |
@@ -135,7 +139,17 @@ with the HTTP status. The message says what to do; the `code` is stable:
 `class`, `backend`, `tools`, `available`, `context_tokens`, `loaded`, `size_bytes`,
 `memory_mb`, `default`, `scores` (`performance`, `price`, `price_performance`),
 `in_aliases`, `visible`; an alias has `alias` and `resolves_to`. `GET /admin/v1/models`
-adds `scored_by`. A field without a value is left out.
+adds `scored_by`. Remote entries include `catalog_state` (`fresh`, `stale`, or
+`unavailable`), `catalog_access` (`account` or `unconfirmed`), and
+`catalog_checked_at` (the last successful refresh time, or null). Other fields
+without a value are left out.
+
+The `catalog-refresh` feature in `GET /admin/v1/status` signals support for the manual
+refresh route. It returns `source` and `catalog` (`state`, `access`, `checked_at` and
+optional `error`), also shown per source in status, subscriptions and connections.
+Check `catalog.state` even on HTTP 200: a failed upstream refresh can keep a stale
+snapshot. A public listing or manually configured fallback carries unconfirmed
+access. Account listings still depend on the provider's runtime quotas and limits.
 
 ## Commands
 
