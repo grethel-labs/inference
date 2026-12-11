@@ -8,6 +8,11 @@ the container's interface.
 
 ## Unreleased
 
+## 1.4.1 (2026-12-11)
+
+- Recognize reviewed Qwen4 false positives for the exact artifact and rule digests
+  after a complete scan. Keep the findings and review link in the result.
+
 ## 1.4.0 (2026-12-11)
 
 - Verify explicitly selected pinned Hugging Face artifacts in quarantine with

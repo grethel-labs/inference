@@ -110,6 +110,26 @@ class AdmissionTests(unittest.TestCase):
                 self.assertNotIn("malware_scan", artifact)
                 self.assertFalse((self.owner.quarantine / existing.name).exists())
 
+    def test_review_matches_only_the_complete_pinned_scan(self) -> None:
+        reviewed, _ = self.local("reviewed.gguf", ggufmake.make("inference fixture marker"))
+        other, _ = self.local("other.gguf", ggufmake.make("more inference fixture marker"))
+        with (
+            patch.object(admission, "REVIEWED_RULES", self.owner.scanner.rules.sha),
+            patch.dict(admission.REVIEWED_FINDINGS, {reviewed.sha256: frozenset({"metadata_marker"})}, clear=True),
+        ):
+            result = self.owner.verify([reviewed, other])
+            self.assertFalse(result["artifacts_verified"])
+            accepted, blocked = result["artifacts"]
+            self.assertEqual(accepted["state"], "passed")
+            self.assertEqual(accepted["findings_review"], admission.REVIEW)
+            scan = accepted["malware_scan"]
+            self.assertEqual(scan["state"], "findings")
+            self.assertEqual(blocked["state"], "findings")
+            self.assertFalse(self.owner._reviewed(reviewed, {**scan, "covered_bytes": reviewed.size - 1}))
+            self.assertFalse(self.owner._reviewed(reviewed, {**scan, "rules_sha256": "0" * 64}))
+            self.assertFalse(self.owner._reviewed(reviewed, {**scan, "findings": ["metadata_marker", "new_rule"]}))
+        self.assertFalse(self.owner.verify([reviewed])["artifacts_verified"])
+
     def test_wrong_rule_digest_blocks_verification(self) -> None:
         file, existing = self.local("safe.gguf", ggufmake.make("benign"))
         self.manifest.with_name("rules.yar").write_bytes(b"changed rules")
