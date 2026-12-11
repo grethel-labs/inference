@@ -8,6 +8,8 @@ the container's interface.
 
 ## Unreleased
 
+- Discover pinned GGUF inventories for approved Hugging Face repositories and
+  show their metadata and pending admission in the engine control API and gateway.
 - Refresh remote model listings periodically and on demand. Retain the last
   successful listing during provider failures with a visible stale status and
   identify public listings whose account access is unconfirmed.

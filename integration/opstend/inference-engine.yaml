@@ -49,6 +49,11 @@ settings:
     type: number
     env: INFERENCE_CONTEXT
     help: Leave empty for the model's value in the table. A larger window needs more memory.
+  - name: hub_catalog
+    label: Approved Hugging Face model repositories
+    type: string
+    env: INFERENCE_HUB_CATALOG
+    help: Comma-separated OWNER/REPOSITORY or OWNER/REPOSITORY@REVISION. Candidate revisions are listed for review.
   - name: malware_scan
     label: Scan downloaded models with ClamAV
     type: select

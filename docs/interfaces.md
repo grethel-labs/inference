@@ -57,10 +57,18 @@ answers 401 without it. Bodies are JSON of at most 64 KiB. Errors are
 
 | Route | |
 | --- | --- |
-| `GET /control/v1/models` | the model table: per model `downloaded`, `offered`, `fits`, `download` (progress), `checks`; `refused`; `malware_scan` |
+| `GET /control/v1/models` | the model table: per model `downloaded`, `offered`, `fits`, `download` (progress), `checks`; `refused`; `malware_scan`; `discovery` |
 | `POST /control/v1/models` | `{"id": …}` of the table, or `{"repository", "revision", "file", "template"[, "id", "accept_template"]}` of Hugging Face: 202, the download runs |
 | `DELETE /control/v1/models/{id}` | no longer offered, its files deleted |
 | `GET /control/v1/templates` | the reviewed chat templates |
+
+The `discovery` list, also carried through `GET /admin/v1/local/models`, is separate
+from the engine's model table. Each candidate has `registry`, `repository`, `reference`,
+`state` (`pending`, `fresh`, `stale`, `unavailable`), `installable`, `admission`,
+`admission_reason`, and `artifacts`. Successful refreshes add `checked_at`, `revision`,
+`publisher`, `license`, and `requirements`. Artifact records have `file`,
+`size_bytes`, `sha256`, `pin_state` and `malware_scan`. These pins describe the
+registry inventory. Engine compatibility and admission remain pending.
 
 ## Gateway
 
@@ -228,6 +236,8 @@ them, for n = 1 to 99: `OPSTEND_AI_ENGINE_n_URL`, `_TOKEN`, `_CA_FILE`, `_NAME`,
 `GATEWAY_OLLAMA_CATALOG`, `GATEWAY_GOOGLE_SETTINGS`, `GATEWAY_CONTROL_HOST`. They may
 change in any release.
 
+`INFERENCE_HUB_CATALOG` selects approved local discovery sources (see [container.md](container.md)).
+
 Both images also take `HTTPS_PROXY` (and `NO_PROXY`) for their downloads; llama.cpp
 never sees it.
 
@@ -248,9 +258,9 @@ the action ids, the services' ports and volume paths.
 | Manifest (id) | Settings | Actions |
 | --- | --- | --- |
 | `adapter.yaml`, `adapter-vulkan.yaml` (`inference`, `inference-vulkan`) | `model`, `names`, `context`, `malware_scan`, `api_key` | `connection` |
-| `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama`, `client-key-add`, `client-key-revoke`, `emergency-status`, `emergency-on`, `emergency-off` |
+| `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `hub_catalog`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama`, `client-key-add`, `client-key-revoke`, `emergency-status`, `emergency-on`, `emergency-off` |
 | `inference-gateway-remote.yaml` (`inference-gateway-remote`) | `names`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key` | as above |
-| `inference-engine.yaml`, `inference-engine-vulkan.yaml` (`inference-engine`, `inference-engine-vulkan`) | `model`, `names`, `context`, `malware_scan`, `gateway_models`, `api_key` | `connection`, `client-key-add`, `client-key-revoke` |
+| `inference-engine.yaml`, `inference-engine-vulkan.yaml` (`inference-engine`, `inference-engine-vulkan`) | `model`, `names`, `context`, `hub_catalog`, `malware_scan`, `gateway_models`, `api_key` | `connection`, `client-key-add`, `client-key-revoke` |
 
 The model ids a setting offers as options (`qwen3.5-4b`, `qwen3-0.6b`) stay in the model
 table while the setting offers them.

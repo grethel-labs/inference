@@ -39,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from inference import files, malware, screen, table, templates
+from inference import discovery, files, malware, screen, table, templates
 from inference.config import PICKLE, File
 from inference.render import ContainerPaths
 
@@ -84,7 +84,8 @@ def entry_files(entry: dict[str, Any]) -> list[File]:
 
 class Control:
     def __init__(self, paths: ContainerPaths, models: dict[str, dict[str, Any]], environment: list[str], gpu: bool,
-                 fixed: bool, changed: Callable[[], None], scanner: malware.Scanner | None = None) -> None:  # fmt: skip
+                 fixed: bool, changed: Callable[[], None], scanner: malware.Scanner | None = None,
+                 hub_catalog: tuple[discovery.Source, ...] = ()) -> None:  # fmt: skip
         self.paths = paths
         self.environment = environment  # the ids of INFERENCE_MODELS: not removed here
         self.gpu = gpu
@@ -93,6 +94,7 @@ class Control:
         self.base = set(models)  # the model table's own; the rest came from Hugging Face
         self.table = {**models, **custom(paths)}
         self.screen = screen.Screen(paths.models, scanner)
+        self.discovery = discovery.Catalog(hub_catalog, scanner)
         self.lock = threading.Lock()
         self.downloads: dict[str, dict[str, Any]] = {}
 
@@ -151,7 +153,7 @@ class Control:
         refused = {i: d for i, d in self.downloads.items() if d.get("state") == "failed" and i not in self.table}
         scan = self.screen.scanner.describe() if self.screen.scanner else {"enabled": False}
         return {"memory_mb": memory, "gpu": self.gpu, "fixed": self.fixed, "models": listed, "refused": refused,
-                "malware_scan": scan}  # fmt: skip
+                "malware_scan": scan, "discovery": self.discovery.listed()}  # fmt: skip
 
     def add_from_hub(self, given: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """A GGUF file of Hugging Face: pinned (commit, size, SHA-256) before it is
@@ -352,6 +354,10 @@ class ControlServer(ThreadingHTTPServer):
         context.load_cert_chain(str(cert), str(key_file))
         self.socket = context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
 
+    def server_close(self) -> None:
+        self.control.discovery.stop()
+        super().server_close()
+
     def renew(self, cert: Path, key_file: Path) -> None:
         """Take a renewed certificate for new connections."""
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -361,6 +367,7 @@ class ControlServer(ThreadingHTTPServer):
 
 
 def start(server: ControlServer) -> threading.Thread:
+    server.control.discovery.start()
     thread = threading.Thread(target=server.serve_forever, daemon=True, name="control")
     thread.start()
     files.say(f"control API on port {server.server_address[1]} (pid {os.getpid()})")

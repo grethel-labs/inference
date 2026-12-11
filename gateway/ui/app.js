@@ -176,6 +176,29 @@ function enginePicker(engines) {
   return el("label", {}, "Engine ", select);
 }
 
+function renderDiscovered(list) {
+  if (!list.length) return null;
+  const scanState = {
+    incomplete_coverage: "beyond ClamAV’s whole-file limit",
+    scanner_disabled: "scanner disabled",
+    pending: "scan pending",
+  };
+  const rows = list.map((candidate) => {
+    const revision = candidate.revision ? `${candidate.revision.slice(0, 12)}…` : candidate.reference;
+    const details = [candidate.checked_at, candidate.license, candidate.requirements?.architecture].filter(Boolean);
+    const artifacts = candidate.artifacts.map((artifact) => el("li", {},
+      el("code", {}, artifact.file),
+      artifact.size_bytes ? ` · ${(artifact.size_bytes / 1e9).toFixed(2)} GB` : " · missing size or hash",
+      ` · ${scanState[artifact.malware_scan.state]}`));
+    return el("details", { class: "card" },
+      el("summary", {}, `${candidate.repository} @ ${revision} (${candidate.state})`),
+      el("p", {}, candidate.error || candidate.admission_reason),
+      details.length ? el("p", {}, details.join(" · ")) : null,
+      artifacts.length ? el("ul", {}, ...artifacts) : null);
+  });
+  return el("div", {}, el("h3", {}, "Discovered revisions"), ...rows);
+}
+
 function renderLocal(found, engines) {
   if (!found) {
     $("local").replaceChildren(...[enginePicker(engines), el("p", { class: "muted" }, "This gateway has no engine, or the engine has no control API.")].filter(Boolean));
@@ -212,6 +235,8 @@ function renderLocal(found, engines) {
       })),
     )),
   );
+  const discovery = renderDiscovered(found.discovery || []);
+  if (discovery) $("local").append(discovery);
   const refused = Object.entries(found.refused || {});
   $("refused").replaceChildren(refused.length ? el("div", { class: "wrap" }, el("table", {},
     el("caption", {}, "Refused files"),
