@@ -8,6 +8,8 @@ the container's interface.
 
 ## Unreleased
 
+## 1.5.0 (2026-12-11)
+
 - Pin llama.cpp b13146 for Qwen4 and add Qwen4 35B-A3B catalog variants with external
   IQ4_NL or Q8_0 embedding tables.
 - Verify and load pinned multi-file GGUF sets. Add structured embedding and tensor
