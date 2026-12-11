@@ -267,7 +267,11 @@ date), `sha256` (digest of the adjacent `rules.yar`) and optional `max_age_days`
 [YARA Forge](https://github.com/YARAHQ/yara-forge/releases) after reviewing the
 release and individual rules' terms. The engine records the exact package
 identity and scan result. Only complete current evidence can be reused.
-Findings, missing rules, scanner errors and incomplete coverage block verification.
+Missing rules, scanner errors and incomplete coverage block verification.
+Findings also block verification unless the artifact digest, rule digest and
+complete set of findings match a recorded false-positive review. The engine
+retains the original findings and the review link in the verification result.
+Reviewed findings are rescanned on subsequent verification requests.
 
 On cn-0001, the isolated worker reached a synthetic marker at the end of a
 5,368,709,257-byte sparse fixture. The test took 5.72 seconds including the

@@ -30,6 +30,16 @@ RECORD_VERSION = 1
 RULE_MAX = 16 * 2**20
 SCAN_SECONDS = 1800
 
+# Incident disposition for the exact artifacts and rules reviewed in OpsTend #252.
+REVIEW = "https://github.com/grethel-labs/opstend/issues/252#issuecomment-7635790199"
+REVIEWED_RULES = "9ad9e038336ca5170d56eff1afc217fb7bd0d9a78954983161a20a9add41e3cf"
+DUSTPAN = "VOLEXITY_Apt_Malware_Win_Dustpan_Apihashes"
+SNAKE = "SIGNATURE_BASE_APT_MAL_RU_WIN_Snake_Malware_May23_1"
+REVIEWED_FINDINGS = {
+    "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6": frozenset({DUSTPAN, SNAKE}),
+    "da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b": frozenset({DUSTPAN}),
+}
+
 
 @dataclass(frozen=True)
 class Rules:
@@ -199,10 +209,22 @@ class Admission:
                 evidence = self.scanner.scan(held, file)
                 files.write(record, json.dumps(evidence) + "\n", 0o600)
             state = evidence["state"]
+            result = {**artifact, "state": "passed" if state == "no_findings" else state,
+                      "checks": checks, "malware_scan": evidence}
             if state == "findings":
+                if self._reviewed(file, evidence):
+                    return {**result, "state": "passed", "findings_review": REVIEW}
                 self._discard(held)
-            return {**artifact, "state": "passed" if state == "no_findings" else state,
-                    "checks": checks, "malware_scan": evidence}
+            return result
+
+    def _reviewed(self, file: File, evidence: dict[str, Any]) -> bool:
+        findings = evidence.get("findings")
+        return (isinstance(findings, list) and all(isinstance(name, str) for name in findings)
+                and self.scanner.rules.sha == REVIEWED_RULES
+                and all(evidence.get(k) == v for k, v in self.scanner.policy().items())
+                and evidence.get("artifact_sha256") == file.sha256
+                and evidence.get("covered_bytes") == file.size
+                and frozenset(findings) == REVIEWED_FINDINGS.get(file.sha256))
 
     def _hold(self, file: File, held: Path) -> str:
         for local in (held, self.models / held.name):
