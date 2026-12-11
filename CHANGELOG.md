@@ -8,6 +8,8 @@ the container's interface.
 
 ## Unreleased
 
+## 1.4.0 (2026-12-11)
+
 - Verify explicitly selected pinned Hugging Face artifacts in quarantine with
   administrator-approved whole-file YARA-X rules, recording per-artifact
   coverage and reusing compatible scan evidence.
