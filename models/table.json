@@ -77,6 +77,116 @@
         "reasoning": "off"
       },
       "checked": {"download": "2026-12-03", "run": "one machine, Radeon 8060S (Vulkan), llama.cpp b12835, host installation: 91 tokens/s, tool call correct"}
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "name": "Qwen4 35B-A3B, UD-Q4_K_XL + IQ4_NL embedding table",
+      "purpose": "chat",
+      "repository": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+      "file": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+      "size": 24719106144,
+      "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6",
+      "quantization": "UD-Q4_K_XL",
+      "template": "qwen4",
+      "license": "apache-2.0",
+      "context": 32768,
+      "context_max": 1048576,
+      "needs": {
+        "memory_mb": 45056,
+        "gpu": true
+      },
+      "tools": true,
+      "artifacts": [
+        {
+          "type": "ple",
+          "repository": "unsloth/Qwen4-35B-A3B-GGUF",
+          "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+          "file": "engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file",
+          "sha256": "da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b",
+          "size": 11520258240,
+          "required": true,
+          "quantization": "IQ4_NL"
+        }
+      ],
+      "embedding_table": {
+        "placement": "cpu",
+        "lazy_mode": "on",
+        "load_mode": "mmap"
+      },
+      "options": {
+        "parallel": 1,
+        "n-gpu-layers": 999,
+        "kv-unified": false,
+        "cache-ram": 0,
+        "ctx-checkpoints": 0,
+        "flash-attn": "on",
+        "cache-type-k": "q8_0",
+        "cache-type-v": "q8_0",
+        "reasoning": "off"
+      },
+      "memory_profile": "qwen4-35b-a3b",
+      "checked": {
+        "download": "2026-12-10",
+        "verification": "Full size and SHA-256 matched the pinned revision for both files",
+        "run": "2026-12-10: b13146 Vulkan on Radeon 8060S, 64 GiB container limit, four 262144-token slots and one 1048576-token slot, independent prompts up to 65536 tokens, unload and rollback verified"
+      },
+      "note": "The external embedding table shares physical memory with GPU allocations on UMA. Memory needs are estimates."
+    },
+    {
+      "id": "qwen4-35b-a3b-q8-ple",
+      "name": "Qwen4 35B-A3B, UD-Q4_K_XL + Q8_0 embedding table",
+      "purpose": "chat",
+      "repository": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+      "file": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+      "size": 24719106144,
+      "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6",
+      "quantization": "UD-Q4_K_XL",
+      "template": "qwen4",
+      "license": "apache-2.0",
+      "context": 32768,
+      "context_max": 1048576,
+      "needs": {
+        "memory_mb": 55296,
+        "gpu": true
+      },
+      "tools": true,
+      "artifacts": [
+        {
+          "type": "ple",
+          "repository": "unsloth/Qwen4-35B-A3B-GGUF",
+          "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+          "file": "engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file",
+          "sha256": "0d6fdae2bf06db3dc0275cc307f147b2b4f74d0c1406f22713a6ee45ce4e31ec",
+          "size": 21760487616,
+          "required": true,
+          "quantization": "Q8_0"
+        }
+      ],
+      "embedding_table": {
+        "placement": "cpu",
+        "lazy_mode": "on",
+        "load_mode": "mmap"
+      },
+      "options": {
+        "parallel": 1,
+        "n-gpu-layers": 999,
+        "kv-unified": false,
+        "cache-ram": 0,
+        "ctx-checkpoints": 0,
+        "flash-attn": "on",
+        "cache-type-k": "q8_0",
+        "cache-type-v": "q8_0",
+        "reasoning": "off"
+      },
+      "memory_profile": "qwen4-35b-a3b",
+      "checked": {
+        "download": "2026-12-10",
+        "verification": "Full size and SHA-256 matched the pinned revision for both files",
+        "run": "Inference with the Q8_0 embedding variant is untested"
+      },
+      "note": "The external embedding table shares physical memory with GPU allocations on UMA. Memory needs are estimates."
     }
   ]
 }

@@ -8,6 +8,12 @@ the container's interface.
 
 ## Unreleased
 
+- Pin llama.cpp b13146 for Qwen4 and add Qwen4 35B-A3B catalog variants with external
+  IQ4_NL or Q8_0 embedding tables.
+- Verify and load pinned multi-file GGUF sets. Add structured embedding and tensor
+  placement, lazy loading, memory estimates and a container admission budget.
+- Expose the settings through the Vulkan OpsTend adapters and the engine control API.
+
 ## 1.4.1 (2026-12-11)
 
 - Recognize reviewed Qwen4 false positives for the exact artifact and rule digests

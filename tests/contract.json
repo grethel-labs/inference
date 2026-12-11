@@ -194,6 +194,46 @@
   "POST /control/v1/admission",
   "POST /control/v1/models"
  ],
+ "artifact_types": [
+  "draft",
+  "ple",
+  "projector",
+  "shard"
+ ],
+ "embedding_placement": [
+  "auto",
+  "cpu"
+ ],
+ "lazy_modes": [
+  "auto",
+  "off",
+  "on"
+ ],
+ "load_modes": [
+  "auto",
+  "dio",
+  "mlock",
+  "mmap",
+  "mmap+mlock",
+  "none"
+ ],
+ "memory_estimate_fields": [
+  "companion_weights_bytes",
+  "compute_buffer_allowance_bytes",
+  "cpu_weights_bytes",
+  "embedding_table_bytes",
+  "estimated_shared_physical_bytes",
+  "estimated_total_bytes",
+  "gpu_weights_bytes",
+  "kv_cache_bytes",
+  "lazy_embedding_bytes",
+  "mapped_file_bytes",
+  "primary_weights_bytes",
+  "recurrent_state_bytes",
+  "runtime_overhead_allowance_bytes",
+  "unassigned_weights_bytes",
+  "unified_memory"
+ ],
  "service_commands": [
   "apply",
   "backup",
@@ -233,15 +273,33 @@
    "size",
    "url"
   ],
+  "an artifact": [
+   "enabled",
+   "file",
+   "quantization",
+   "repository",
+   "required",
+   "revision",
+   "sha256",
+   "size",
+   "type"
+  ],
+  "embedding_table": [
+   "lazy_mode",
+   "load_mode",
+   "placement"
+  ],
   "the configuration": [
    "defaults",
    "engine",
    "environment",
    "listen",
    "malware_scan",
+   "memory_budget_mib",
    "models",
    "models_max",
-   "service"
+   "service",
+   "unified_memory"
   ],
   "engine": [
    "arch",
@@ -258,15 +316,26 @@
   ],
   "a model": [
    "accept_template",
+   "artifacts",
    "default",
    "draft",
+   "embedding_table",
    "id",
    "license",
    "model",
    "options",
    "projector",
+   "quantization",
    "template",
+   "tensor_placement",
    "tools"
+  ],
+  "a repository model file": [
+   "file",
+   "repository",
+   "revision",
+   "sha256",
+   "size"
   ]
  },
  "tuning_options": [
@@ -320,9 +389,14 @@
   ],
   "optional": [
    "accept_template",
+   "artifacts",
    "draft",
+   "embedding_table",
+   "memory_profile",
    "note",
-   "options"
+   "options",
+   "quantization",
+   "tensor_placement"
   ]
  },
  "env": [
@@ -347,19 +421,25 @@
   "GATEWAY_TIMEOUT",
   "INFERENCE_API_KEY",
   "INFERENCE_API_KEY_FILE",
+  "INFERENCE_CACHE_TYPE",
   "INFERENCE_CLIENT",
   "INFERENCE_CONFIG",
   "INFERENCE_CONTEXT",
   "INFERENCE_CONTROL_CLIENTS",
   "INFERENCE_CONTROL_PORT",
+  "INFERENCE_EMBEDDING_LAZY",
+  "INFERENCE_EMBEDDING_LOAD_MODE",
+  "INFERENCE_EMBEDDING_PLACEMENT",
   "INFERENCE_GO_BACK",
   "INFERENCE_HOST",
   "INFERENCE_HUB_CATALOG",
   "INFERENCE_HUB_RULESET",
   "INFERENCE_MALWARE_SCAN",
+  "INFERENCE_MEMORY_BUDGET_MIB",
   "INFERENCE_MODELS",
   "INFERENCE_MODELS_MAX",
   "INFERENCE_NAMES",
+  "INFERENCE_PARALLEL",
   "INFERENCE_PORT",
   "INFERENCE_PRUNE",
   "INFERENCE_START_SECONDS",
@@ -368,6 +448,7 @@
   "INFERENCE_TLS_CERT_FILE",
   "INFERENCE_TLS_KEY",
   "INFERENCE_TLS_KEY_FILE",
+  "INFERENCE_UNIFIED_MEMORY",
   "INFERENCE_VULKAN_DEVICES"
  ],
  "adapters": {
@@ -438,7 +519,9 @@
      "options": [
       "qwen3.6-35b-a3b",
       "qwen3.5-4b",
-      "qwen3-0.6b"
+      "qwen3-0.6b",
+      "qwen4-35b-a3b",
+      "qwen4-35b-a3b-q8-ple"
      ]
     },
     "names": {
@@ -448,6 +531,65 @@
     "context": {
      "type": "number",
      "env": "INFERENCE_CONTEXT"
+    },
+    "parallel": {
+     "type": "number",
+     "env": "INFERENCE_PARALLEL"
+    },
+    "cache_type": {
+     "type": "select",
+     "env": "INFERENCE_CACHE_TYPE",
+     "options": [
+      "f16",
+      "bf16",
+      "q8_0",
+      "q4_0",
+      "q4_1",
+      "iq4_nl",
+      "q5_0",
+      "q5_1"
+     ]
+    },
+    "embedding_placement": {
+     "type": "select",
+     "env": "INFERENCE_EMBEDDING_PLACEMENT",
+     "options": [
+      "auto",
+      "cpu"
+     ]
+    },
+    "embedding_lazy": {
+     "type": "select",
+     "env": "INFERENCE_EMBEDDING_LAZY",
+     "options": [
+      "auto",
+      "on",
+      "off"
+     ]
+    },
+    "embedding_load_mode": {
+     "type": "select",
+     "env": "INFERENCE_EMBEDDING_LOAD_MODE",
+     "options": [
+      "auto",
+      "mmap",
+      "none",
+      "mlock",
+      "mmap+mlock",
+      "dio"
+     ]
+    },
+    "memory_budget_mib": {
+     "type": "number",
+     "env": "INFERENCE_MEMORY_BUDGET_MIB"
+    },
+    "unified_memory": {
+     "type": "select",
+     "env": "INFERENCE_UNIFIED_MEMORY",
+     "options": [
+      "0",
+      "1"
+     ]
     },
     "malware_scan": {
      "type": "select",
@@ -667,7 +809,9 @@
      "options": [
       "qwen3.6-35b-a3b",
       "qwen3.5-4b",
-      "qwen3-0.6b"
+      "qwen3-0.6b",
+      "qwen4-35b-a3b",
+      "qwen4-35b-a3b-q8-ple"
      ]
     },
     "context": {
@@ -679,6 +823,72 @@
      "type": "string",
      "env": "INFERENCE_HUB_CATALOG",
      "service": "engine"
+    },
+    "parallel": {
+     "type": "number",
+     "env": "INFERENCE_PARALLEL",
+     "service": "engine"
+    },
+    "cache_type": {
+     "type": "select",
+     "env": "INFERENCE_CACHE_TYPE",
+     "service": "engine",
+     "options": [
+      "f16",
+      "bf16",
+      "q8_0",
+      "q4_0",
+      "q4_1",
+      "iq4_nl",
+      "q5_0",
+      "q5_1"
+     ]
+    },
+    "embedding_placement": {
+     "type": "select",
+     "env": "INFERENCE_EMBEDDING_PLACEMENT",
+     "service": "engine",
+     "options": [
+      "auto",
+      "cpu"
+     ]
+    },
+    "embedding_lazy": {
+     "type": "select",
+     "env": "INFERENCE_EMBEDDING_LAZY",
+     "service": "engine",
+     "options": [
+      "auto",
+      "on",
+      "off"
+     ]
+    },
+    "embedding_load_mode": {
+     "type": "select",
+     "env": "INFERENCE_EMBEDDING_LOAD_MODE",
+     "service": "engine",
+     "options": [
+      "auto",
+      "mmap",
+      "none",
+      "mlock",
+      "mmap+mlock",
+      "dio"
+     ]
+    },
+    "memory_budget_mib": {
+     "type": "number",
+     "env": "INFERENCE_MEMORY_BUDGET_MIB",
+     "service": "engine"
+    },
+    "unified_memory": {
+     "type": "select",
+     "env": "INFERENCE_UNIFIED_MEMORY",
+     "service": "engine",
+     "options": [
+      "0",
+      "1"
+     ]
     },
     "malware_scan": {
      "type": "select",
@@ -1029,7 +1239,9 @@
      "options": [
       "qwen3.6-35b-a3b",
       "qwen3.5-4b",
-      "qwen3-0.6b"
+      "qwen3-0.6b",
+      "qwen4-35b-a3b",
+      "qwen4-35b-a3b-q8-ple"
      ]
     },
     "names": {
@@ -1043,6 +1255,65 @@
     "hub_catalog": {
      "type": "string",
      "env": "INFERENCE_HUB_CATALOG"
+    },
+    "parallel": {
+     "type": "number",
+     "env": "INFERENCE_PARALLEL"
+    },
+    "cache_type": {
+     "type": "select",
+     "env": "INFERENCE_CACHE_TYPE",
+     "options": [
+      "f16",
+      "bf16",
+      "q8_0",
+      "q4_0",
+      "q4_1",
+      "iq4_nl",
+      "q5_0",
+      "q5_1"
+     ]
+    },
+    "embedding_placement": {
+     "type": "select",
+     "env": "INFERENCE_EMBEDDING_PLACEMENT",
+     "options": [
+      "auto",
+      "cpu"
+     ]
+    },
+    "embedding_lazy": {
+     "type": "select",
+     "env": "INFERENCE_EMBEDDING_LAZY",
+     "options": [
+      "auto",
+      "on",
+      "off"
+     ]
+    },
+    "embedding_load_mode": {
+     "type": "select",
+     "env": "INFERENCE_EMBEDDING_LOAD_MODE",
+     "options": [
+      "auto",
+      "mmap",
+      "none",
+      "mlock",
+      "mmap+mlock",
+      "dio"
+     ]
+    },
+    "memory_budget_mib": {
+     "type": "number",
+     "env": "INFERENCE_MEMORY_BUDGET_MIB"
+    },
+    "unified_memory": {
+     "type": "select",
+     "env": "INFERENCE_UNIFIED_MEMORY",
+     "options": [
+      "0",
+      "1"
+     ]
     },
     "malware_scan": {
      "type": "select",

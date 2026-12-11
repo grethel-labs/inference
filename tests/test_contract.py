@@ -27,7 +27,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from inference import config, container, manage  # noqa: E402
+from inference import config, container, manage, memory  # noqa: E402
 
 try:
     import yaml
@@ -152,6 +152,13 @@ def current() -> dict[str, Any]:
         "gateway_model_fields": model_fields(),
         "gateway_commands": [o for o in gateway_cli.OPERATIONS if not o.startswith("build-")],
         "control_api": control_api(),
+        "artifact_types": sorted(config.ARTIFACT_TYPES),
+        "embedding_placement": ["auto", "cpu"],
+        "lazy_modes": sorted(config.LAZY_MODES),
+        "load_modes": sorted(config.LOAD_MODES),
+        "memory_estimate_fields": sorted(memory.estimate(
+            config.Model("contract", config.File("https://example.invalid/test.gguf", "a" * 64, 1)), "cpu", False, {}
+        )),
         "service_commands": sorted(manage.OPERATIONS),
         "container_commands": sorted(["run", *container.OPERATIONS]),
         "config_keys": config_keys(),

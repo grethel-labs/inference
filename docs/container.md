@@ -7,9 +7,9 @@ archive (the build and its SHA-256 are in [container/engine.json](../container/e
 and this repository's Python. The same code as the host installer checks the archive.
 
 **Tried in CI** (every push): both images on amd64 and arm64 runners, on a CPU, with
-Qwen3 0.6B and SmolLM2 135M. The Vulkan image was tried only with Mesa's software
-renderer, to see that the Vulkan backend loads and answers. **Not tried: any GPU in a
-container**, NVIDIA's container toolkit, `/dev/kfd`.
+Qwen3 0.6B and SmolLM2 135M. CI exercises Vulkan through Mesa's software renderer.
+The Radeon 8060S also ran the Vulkan container with Qwen4 and concurrent prompts.
+[Hardware measurements](measured.md#qwen4-35b-a3b-on-strix-halo).
 
 ## What the container expects
 
@@ -55,11 +55,60 @@ For both:
 | `INFERENCE_VULKAN_DEVICES` | Vulkan device numbers for llama.cpp, e.g. `0`. Default: every GPU it finds; a software renderer only when named here. |
 | `INFERENCE_HUB_CATALOG` | Comma-separated approved Hugging Face repository references, e.g. `Qwen/Qwen2.5-0.5B-Instruct-GGUF` or `owner/repo@tag`. Up to ten. The control API displays the latest pinned GGUF inventory for each candidate and retains stale metadata during a registry outage. Defaults to empty. |
 | `INFERENCE_HUB_RULESET` | Path to an approved YARA-X rules manifest next to `rules.yar`. Enables the engine's on-demand verification of approved model artifacts while they remain in quarantine. See [model-files.md](model-files.md#registry-candidates). |
+| `INFERENCE_PARALLEL` | Maximum concurrent requests per model (1–512). The model's table value applies when empty. |
+| `INFERENCE_CACHE_TYPE` | Key and value cache quantization for catalog models. Values include `f16`, `bf16`, `q8_0` and `q4_0`. Use a mounted configuration for independent cache types. |
+| `INFERENCE_EMBEDDING_PLACEMENT` | `auto` lets the engine choose, or `cpu` places the embedding table in system memory. |
+| `INFERENCE_EMBEDDING_LAZY` | `on`, `auto` or `off`. `on` requires CPU placement and mmap. |
+| `INFERENCE_EMBEDDING_LOAD_MODE` | Loading mode for models with embedding settings. `mmap` supplies file-backed weights. See [interfaces](interfaces.md#configuration-file-of-a-host) for all modes. |
+| `INFERENCE_MEMORY_BUDGET_MIB` | Admission budget in MiB. The service rejects a set that exceeds its estimate. |
+| `INFERENCE_UNIFIED_MEMORY` | Set to `1` when CPU and GPU share physical memory. A shared physical estimate counts each allocation once. |
 | `INFERENCE_MALWARE_SCAN` | `on`: ClamAV scans every model file it can read whole (up to 2147483645 bytes), last, in quarantine; a finding refuses the file. `off` (default). Its signatures come from `database.clamav.net` through the proxy into `/data/state/clamav/`, at start and daily; without them, downloads it would scan are refused. Needs about 1.2 GB more memory during a scan. In a mounted configuration: `"malware_scan": "on"`; the variable, when set, decides. See [model-files.md](model-files.md#clamav). |
 | `INFERENCE_CONTROL_PORT` | a second HTTPS port (e.g. 9446) for the gateway's control API, with the same certificate and the client's key: the model table, downloads with progress and the checks of each file, GGUF files of Hugging Face, removal. Off without it. Models added there are kept in `/data/state` (`added.json`, `custom.json`). |
 
 Nothing else from the environment reaches llama.cpp: it is started with a fixed, short
 environment, so `LLAMA_ARG_…` variables and proxy settings do not apply to it.
+
+### Qwen4 on 128 GiB unified memory
+
+Use the Vulkan image with a Radeon render device. The catalog settings below select
+UD-Q4_K_XL model weights, an IQ4_NL embedding table on the CPU and Q8_0 KV cache.
+
+```dotenv
+INFERENCE_MODELS=qwen4-35b-a3b
+INFERENCE_CONTEXT=1048576
+INFERENCE_PARALLEL=4
+INFERENCE_CACHE_TYPE=q8_0
+INFERENCE_EMBEDDING_PLACEMENT=cpu
+INFERENCE_EMBEDDING_LAZY=on
+INFERENCE_EMBEDDING_LOAD_MODE=mmap
+INFERENCE_MEMORY_BUDGET_MIB=65536
+INFERENCE_UNIFIED_MEMORY=1
+```
+
+With a fixed KV cache partition, four slots get 262,144 tokens each. Set
+`INFERENCE_PARALLEL=1` for one 1,048,576-token slot. Prompt and output both count
+against the context. The catalog disables saved prompt caches and recurrent checkpoints
+for these variants so they do not consume additional memory during repeated requests.
+A mounted configuration can also set `options.kv-unified` for
+a shared KV pool. Model and embedding quantization are selected by model ID, or by
+the individually pinned files in a mounted configuration.
+
+The estimate reports main weights, embedding bytes, CPU and GPU weights where
+placement is known, unassigned weights, and file-backed bytes. They are overlapping
+views of the same model data. The Qwen4 total adds one copy of each weight set, the
+attention and indexer cache, recurrent state, allowances for compute buffers and
+runtime overhead. It includes the full embedding table so that demand paging
+cannot make the estimate artificially low. Other architectures currently have
+weight-based admission and may omit runtime estimates. The cgroup observation
+includes charged page cache. Vulkan driver allocations may need separate device
+telemetry.
+
+The budget is checked before starting the engine. Set the container's runtime
+memory limit to cap Linux cgroup memory. amdgpu allocations can appear outside that
+counter, so compare device telemetry and host available memory on UMA. Vulkan buffer
+and quantized cache support depend on the driver and build. The Strix Halo test
+allocated both context configurations within the 64 GiB budget and used prompts up
+to 65,536 tokens per request. [Measurements](measured.md#qwen4-35b-a3b-on-strix-halo).
 
 ## What happens at start
 
@@ -126,4 +175,6 @@ The Vulkan image contains Mesa's Vulkan drivers (AMD, Intel) from Debian 13, the
 packages the host installer uses on the machine it was tested on. Pass the render node
 (`--device /dev/dri/renderD128`) and make the container's user a member of the group
 that owns it (Podman: `--group-add keep-groups`). Without a GPU the Vulkan image runs
-on the CPU. None of this was tried on a real GPU in a container; on a host, see the README.
+on the CPU. The Radeon 8060S test used the render node directly with the numerical
+group of that device passed through to the container.
+[Hardware measurements](measured.md#qwen4-35b-a3b-on-strix-halo).

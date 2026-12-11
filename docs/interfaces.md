@@ -73,6 +73,13 @@ registry inventory. Engine compatibility and installability remain pending. The
 `discovery_verification` object records one engine verification operation. It
 lists the requested immutable revision, file paths and per-file results after
 the check. `artifacts_verified` is true once every selected file passed.
+The Hub form of `POST /control/v1/models` also accepts the configuration's `artifacts`,
+`embedding_table`, `tensor_placement`, `quantization` and `options`, plus `context`
+and `context_max`. The gateway
+forwards these fields to the engine. `GET /control/v1/models` includes the enabled
+artifacts and their verification results, the embedding quantization and estimated
+memory per model. The same response and `inference status` report
+`observed_memory` separately, when the Linux cgroup counter is available.
 
 ## Gateway
 
@@ -196,13 +203,28 @@ model's `class`.
 JSON, every key checked; an unknown key is refused with its name.
 
 - top level: `service` (`"inference"`), `environment`, `engine`, `listen`, `models`;
-  optional `models_max`, `defaults`, `malware_scan` (`"off"` or `"on"`);
+  optional `models_max`, `defaults`, `malware_scan` (`"off"` or `"on"`),
+  `memory_budget_mib` (positive integer, admission threshold and the host unit's
+  `MemoryMax`) and `unified_memory` (boolean);
 - `engine`: `name` (`"llama.cpp"`), `build`, `backend`, `arch`, `sha256`;
 - `listen`: `host`, `port`, `names`, `allow_from`;
 - each model: `id`, `model`, `license`; optional `draft`, `projector`, `options`,
   `default`, `tools`, `template` (required in practice: a model without one is refused
-  with the reason), `accept_template`;
-- each file (`model`, `draft`, `projector`): `url`, `sha256`, `size`.
+  with the reason), `accept_template`, `artifacts`, `quantization`, `embedding_table` and
+  `tensor_placement`;
+- each legacy file (`model`, `draft`, `projector`) takes `url`, `sha256`, `size`.
+  The primary `model` may instead identify a pinned Hub file with `repository`, `revision`,
+  `file`, `sha256` and `size`.
+- each artifact needs `type` (`shard`, `ple`, `draft` or `projector`), its pinned Hub file
+  and a boolean `required`. Optional `quantization` records the file's quantization.
+  Optional files require `enabled: true` to participate. Enabled files always pass the
+  same admission checks as required files.
+- `embedding_table` accepts `placement` (`auto` or `cpu`), `lazy_mode` (`auto`, `on`, `off`)
+  and `load_mode` (`auto`, `none`, `mmap`, `mlock`, `mmap+mlock`, `dio`). Explicit lazy
+  loading needs CPU placement and mmap.
+- `tensor_placement` maps exact GGUF tensor names to `CPU` or a numbered buffer of the
+  selected backend (for example `Vulkan0`). The service generates the paths and the
+  llama.cpp arguments from these fields and the verified files.
 
 `defaults` and each model's `options` take only these llama.cpp options (the
 allowlist of [inference/config.py](../inference/config.py)): `ctx-size`, `n-gpu-layers`,
@@ -223,6 +245,10 @@ The names are stable; what llama.cpp does with a value belongs to its build.
 `INFERENCE_PRUNE`, `INFERENCE_START_SECONDS`, `INFERENCE_VULKAN_DEVICES`,
 `INFERENCE_MALWARE_SCAN`, `INFERENCE_CONTROL_PORT`, `INFERENCE_CONTROL_CLIENTS` (`1`:
 clients' keys may use the control API too; default `0`).
+Table-driven configuration also accepts `INFERENCE_PARALLEL`, `INFERENCE_CACHE_TYPE`,
+`INFERENCE_EMBEDDING_PLACEMENT`, `INFERENCE_EMBEDDING_LAZY`, `INFERENCE_EMBEDDING_LOAD_MODE`,
+`INFERENCE_MEMORY_BUDGET_MIB` and `INFERENCE_UNIFIED_MEMORY`. The [container settings](container.md#configuration)
+describe their values.
 
 **Gateway image** ([gateway.md](gateway.md#settings-environment)): `GATEWAY_API_KEY`,
 `GATEWAY_ADMIN_PASSWORD`, `GATEWAY_SECRET_KEY` (each also as `GATEWAY_API_KEY_FILE`,
@@ -252,8 +278,9 @@ never sees it.
 [models/table.json](../models/table.json): `{"schema": 1, "models": [...]}`; each entry
 has `id`, `name`, `purpose`, `repository`, `revision`, `file`, `size`, `sha256`,
 `license`, `context`, `context_max`, `needs` (`memory_mb`, `gpu`), `tools`, `checked`,
-`template`, and optionally `options`, `draft`, `note`, `accept_template`. The format is
-stable; the entries are content (see below).
+`template`, and optionally `options`, `draft`, `note`, `accept_template`, `artifacts`,
+`embedding_table`, `tensor_placement`, `quantization` and `memory_profile`. The curated
+`qwen4-35b-a3b` memory profile describes the Qwen4 35B-A3B architecture.
 
 ## OpsTend adapters
 
@@ -267,6 +294,10 @@ the action ids, the services' ports and volume paths.
 | `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `hub_catalog`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama`, `client-key-add`, `client-key-revoke`, `emergency-status`, `emergency-on`, `emergency-off` |
 | `inference-gateway-remote.yaml` (`inference-gateway-remote`) | `names`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key` | as above |
 | `inference-engine.yaml`, `inference-engine-vulkan.yaml` (`inference-engine`, `inference-engine-vulkan`) | `model`, `names`, `context`, `hub_catalog`, `malware_scan`, `gateway_models`, `api_key` | `connection`, `client-key-add`, `client-key-revoke` |
+
+The Vulkan manifests also expose `parallel`, `cache_type`, `embedding_placement`,
+`embedding_lazy`, `embedding_load_mode`, `memory_budget_mib` and `unified_memory`.
+Choose the embedding quantization and model weights by selecting a pinned model variant.
 
 The model ids a setting offers as options (`qwen3.5-4b`, `qwen3-0.6b`) stay in the model
 table while the setting offers them.

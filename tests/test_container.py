@@ -423,7 +423,8 @@ class ControlTest(Running):
             probe.bind(("127.0.0.1", 0))
             self.control_port = probe.getsockname()[1]
         self.env.update({"INFERENCE_TABLE": str(self.top / "table.json"), "INFERENCE_MODELS": "a",
-                         "INFERENCE_CONTROL_PORT": str(self.control_port)})  # fmt: skip
+                         "INFERENCE_CONTROL_PORT": str(self.control_port),
+                         "INFERENCE_MEMORY_BUDGET_MIB": "8192"})  # fmt: skip
 
     def control(self, method, path="/control/v1/models", body=None, key=KEY):
         context = ssl.create_default_context(cafile=str(self.trust))
@@ -501,7 +502,11 @@ class ControlTest(Running):
         # Removed: no longer offered, and its file is gone.
         self.assertEqual(self.control("DELETE", "/control/v1/models/b")[0], 200)
         self.wait_for(["a"])
-        self.assertFalse((self.top / "data/models" / (hashlib.sha256(GOOD_B).hexdigest() + ".gguf")).exists())
+        removed = self.top / "data/models" / (hashlib.sha256(GOOD_B).hexdigest() + ".gguf")
+        end = time.monotonic() + 10
+        while removed.exists() and time.monotonic() < end:
+            time.sleep(0.1)
+        self.assertFalse(removed.exists())
         self.assertEqual(self.stop(), 0)
 
     def test_a_file_of_hugging_face_is_pinned_checked_and_offered(self):

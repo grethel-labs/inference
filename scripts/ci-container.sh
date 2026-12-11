@@ -123,6 +123,54 @@ field ca_pem < "$WORK/connect.json" > "$WORK/ca.pem"
 log; grep -q "$KEY" "$WORK/log" && fail "the key is in the log"
 client "$KEY" $MODEL
 
+if [ "$VARIANT" = cpu ]; then
+  step "a verified numbered GGUF set serves concurrent requests"
+  inside '
+import hashlib, json, os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, "/app")
+from inference import table
+model = table.model(table.load()["qwen3-0.6b"], default=True)
+original = model["model"]
+engine = Path("/opt/inference/current")
+models = Path("/data/models")
+subprocess.run(
+    [str(engine / "llama-gguf-split"), "--split-max-tensors", "128",
+     str(models / (original["sha256"] + ".gguf")), str(models / "qwen3-ci")],
+    check=True, stdout=sys.stderr, env={**os.environ, "LD_LIBRARY_PATH": str(engine)},
+)
+pins = []
+for split in sorted(models.glob("qwen3-ci-*-of-*.gguf")):
+    with split.open("rb") as stream:
+        sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    pins.append({"repository": "test/model", "revision": "a" * 40, "file": split.name,
+                 "size": split.stat().st_size, "sha256": sha})
+    split.rename(models / (sha + ".gguf"))
+assert len(pins) > 1
+model["model"] = pins[0]
+model["artifacts"] = [{"type": "shard", "required": True, **part} for part in pins[1:]]
+model["options"].update({"parallel": 2, "kv-unified": False})
+print(json.dumps({"service": "inference", "models": [model]}))' > "$WORK/split.json"
+  start "$IMAGE" -v "$WORK/split.json:/config/inference.json:ro" -e INFERENCE_API_KEY="$KEY"
+  wait_for running
+  inside '
+import concurrent.futures, os, sys
+sys.path.insert(0, "/app")
+from inference import container
+supervisor = container.Supervisor(dict(os.environ))
+_, config = container.load(supervisor.env, supervisor.paths)
+api = supervisor.api(config)
+def answer(marker):
+    result = api.chat("qwen3-0.6b", [{"role": "user", "content": f"Repeat exactly: marker {marker}."}],
+                      temperature=0, max_tokens=48)
+    return result["choices"][0]["message"]["content"]
+with concurrent.futures.ThreadPoolExecutor(2) as pool:
+    responses = list(pool.map(answer, (17, 92)))
+assert "17" in responses[0] and "92" in responses[1], responses'
+  start "$IMAGE" -e INFERENCE_MODELS=$MODEL -e INFERENCE_API_KEY="$KEY"
+  wait_for running
+fi
+
 step "sealed in: no way out but the proxy, and the server does not know the proxy"
 inside 'import urllib.request as u
 try:

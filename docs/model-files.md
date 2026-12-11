@@ -65,7 +65,7 @@ downloads through the engine's control API (the gateway's management page). The 
    templates in [templates/](../templates/index.json), and the engine gets it with
    `chat-template-file`. The index keeps each template's SHA-256; a template that does
    not match it is not used. Today: `qwen3`, `qwen3.5`, `qwen3.6`, `gemma4` (each taken from
-   a pinned model file and read line by line) and `chatml`, a plain generic one. A
+   a pinned model file and read line by line), `qwen4` (the pinned upstream template) and `chatml`, a plain generic one. A
    model without a reviewed template for its family is refused unless its configuration
    or the person adding it chooses a template explicitly, e.g. `chatml`.
    The template a file ships is still looked at, because a publisher who hides
@@ -87,6 +87,32 @@ The engine itself has no network and no tools: on a host the nftables fence and 
 systemd sandbox, in a container the runtime's network. llama.cpp is pinned to one build
 ([container/engine.json](../container/engine.json), the configuration's `engine` on a
 host) and checked against its SHA-256.
+
+## GGUF sets and external embedding tables
+
+The pinned b13146 engine supports the additional GGUF and PLE files. For a multi-file
+model, name the primary file in `model` and declare the other
+pinned files in `artifacts`. Numbered GGUFs use their original numbered names in a
+directory reserved for that set. Files there link back to the verified content
+store. An ordinary set needs every numbered shard and matching split metadata.
+An external `ple` file may replace a single missing shard when the tensor count
+confirms the gap is exactly one tensor. The service checks that the file contains
+the PLE tensor and matches any declared quantization. For Qwen4 it also checks the
+table dimensions against the model's n-gram head ranges. llama.cpp checks model and
+companion compatibility when it loads the set.
+
+The catalog offers the same pinned Qwen4 UD-Q4_K_XL weights with either IQ4_NL
+(`qwen4-35b-a3b`) or Q8_0 (`qwen4-35b-a3b-q8-ple`) external embeddings. The IQ4_NL
+variant downloads about 36.2 GB and the Q8_0 variant about 46.5 GB. Either can share
+the same verified weight file on disk. Selecting the Q8_0 table changes only the
+embedding bytes. The engine receives the reviewed Qwen4 template and uses the
+verified embedding file even though its source filename ends in `.gguf_file`.
+See [Unsloth's pinned embedding table notes](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/3260a77d6f04ad2a5b227b1915b6a1d148140fad/engram/README.md).
+
+The check record is reused while the file remains the same regular file with
+unchanged size, timestamps and inode. A changed file goes through admission again.
+Paths in `shard` and tensor overrides are generated from the configuration. The
+raw engine options remain unavailable in `options`.
 
 ## What this does not find
 
