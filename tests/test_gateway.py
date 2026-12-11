@@ -629,6 +629,13 @@ class Cloud(GatewayCase):
         self.assertEqual(json.loads(events[0])["choices"][0]["delta"]["tool_calls"][0]["index"], 0)
         self.assertEqual(events[-1], "[DONE]")
 
+    def test_background_refresh_loads_connected_cloud_models(self) -> None:
+        self.add("anthropic", "anthropic", self.base)
+        self.b.gateway.start_catalog_refresh()
+        self.wait(lambda: self.b.admin("GET", "/connections")[1]["connections"][0]["catalog"]["state"] == "fresh")
+        self.assertEqual(self.provider.seen[0]["headers"]["x-api-key"], servers.PROVIDER_KEY)
+        self.assertEqual(self.b.ids(), ["anthropic:claude-test-1"])
+
     def test_upstream_errors(self) -> None:
         self.add("openai", "openai", self.base + "/v1")
         self.add("wrongkey", "anthropic", self.base, key="sk-not-the-right-one")
@@ -917,6 +924,31 @@ class OllamaBackend(GatewayCase):
         self.assertEqual(self.b.chat("ollama:")[0], 404)
         self.assertEqual(self.b.admin("POST", "/subscriptions/ollama/sign-out")[1]["signed_in"], False)
         self.assertEqual(self.b.chat("ollama:glm-5.4")[0], 503)
+
+    def test_refresh_retains_stale_models_until_the_listing_recovers(self) -> None:
+        self.signed()
+        route = "/models/refresh?source=ollama"
+        self.assertEqual(self.b.call("POST", "/admin/v1" + route)[0], 401)
+        status, first = self.b.admin("POST", route)
+        self.assertEqual(status, 200)
+        catalog = first["catalog"]
+        self.assertEqual((catalog["state"], catalog["access"]), ("fresh", "unconfirmed"))
+        self.assertIsNotNone(catalog["checked_at"])
+
+        public_listing = self.b.data / "catalog.json"
+        public_listing.write_text('{"invalid": true}')
+        status, outcome = self.b.admin("POST", route)
+        self.assertEqual((status, outcome["catalog"]["state"]), (200, "stale"))
+        self.assertEqual(outcome["catalog"]["checked_at"], catalog["checked_at"])
+        entries = self.b.call("GET", "/v1/models?scope=subscription")[1]["data"]
+        self.assertEqual([m["id"] for m in entries], ["ollama:glm-5.4", "ollama:gpt-oss:120b"])
+        self.assertTrue(all(m["catalog_state"] == "stale" and m["catalog_access"] == "unconfirmed" for m in entries))
+        self.assertEqual(self.b.chat("ollama:glm-5.4")[0], 200)
+
+        public_listing.write_text('{"models": [{"name": "new-cloud"}]}')
+        self.assertEqual(self.b.admin("POST", route)[1]["catalog"]["state"], "fresh")
+        self.assertEqual(self.b.ids(), ["ollama:new-cloud"])
+        self.assertEqual(self.b.chat("ollama:glm-5.4")[0], 404)
 
     def test_ollama_listens_on_loopback_only(self) -> None:
         port = self.b.s.ollama_port

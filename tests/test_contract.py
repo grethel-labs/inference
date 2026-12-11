@@ -119,7 +119,11 @@ def model_fields() -> dict[str, list[str]]:
     full = Model("local:x", "engine", "local", context=1, tools=True, loaded=True, default=True, performance=1,
                  price=1, value=1, size=1, memory_mb=1)  # fmt: skip
     alias = Model("local:high", "engine", "local", alias=True, resolves_to="local:x", performance=1, price=1, value=1)
-    return {"model": sorted(full.listed()), "alias": sorted(alias.listed()), "managed": sorted(full.managed())}
+    remote = Model("account:x", "account", "cloud", catalog_state="fresh", catalog_access="account",
+                   catalog_checked_at="2026-12-11T00:00:00Z")  # fmt: skip
+    return {"model": sorted(set(full.listed()) | remote.listed().keys()),
+            "alias": sorted(set(alias.listed()) | remote.but(alias=True).listed().keys()),
+            "managed": sorted(set(full.managed()) | remote.managed().keys())}  # fmt: skip
 
 
 def adapters() -> dict[str, Any]:
