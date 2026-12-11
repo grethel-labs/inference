@@ -365,7 +365,12 @@ target = held / "sample.bin"
 target.write_bytes(sample.read_bytes())
 sha = hashlib.sha256(target.read_bytes()).hexdigest()
 url = "https://example.invalid/sample.bin"
-(held / ".screening.json").write_text(json.dumps({sha: {"result": "passed", "version": screen.VERSION, "url": url}}))
+# Exercise revocation when ClamAV is enabled on a previously admitted file.
+# The separate direct scan above already exercises the real EICAR detection.
+identity = screen.Screen._identity(target)
+(held / ".screening.json").write_text(json.dumps({sha: {
+    "result": "passed", "version": screen.VERSION, "url": url, "identity": identity,
+}}))
 try:
     screen.Screen(held, scanner).admit(File(url, sha, target.stat().st_size), target)
 except screen.Refused as exc:
