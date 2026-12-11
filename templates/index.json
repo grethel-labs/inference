@@ -30,6 +30,12 @@
    "source": "unsloth/gemma-4-26B-A4B-it-GGUF@c099eb48e663fd284577b04978a94ffccb261841 gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
    "reviewed": "2026-12-04",
    "for": "Gemma 4 models: tool declarations and calls in Gemma's own form, thinking channel"
+  },
+  "qwen4": {
+   "sha256": "50383841da44f207c2963a785171af043576cd160e905140878537cf72dd4e78",
+   "source": "ggml-org/llama.cpp@ade310008647ae40fd48287d0eab6563c061fc31 models/templates/Qwen4-35B-A3B.jinja (identical to the template in Unsloth's pinned Qwen4 GGUF)",
+   "reviewed": "2026-12-10",
+   "for": "Qwen4: reasoning effort, tool calls, text and media placeholders"
   }
  }
 }

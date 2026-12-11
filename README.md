@@ -148,7 +148,8 @@ variable with the standard it follows, and what stays stable between versions.
 - A restart interrupts requests. Adding or revoking a key, renewing the certificate and
   `upgrade` restart the server.
 - The model table's memory figures are estimates from the models' metadata, except where
-  the table says they were measured.
+  the table says they were measured. [The Qwen4 Vulkan profile](docs/container.md#qwen4-on-128-gib-unified-memory)
+  includes an external embedding table, concurrent context settings and a memory budget.
 - No Windows, no macOS, no engines other than llama.cpp.
 
 ## Security

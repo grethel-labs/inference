@@ -1731,7 +1731,7 @@
   },
   "/admin/v1/local/models": {
    "get": {
-    "summary": "The model table as the engine sees it: downloaded, offered, fits in memory, load state, download progress, the checks of each file (`checks`, with `checks.clamav` when the ClamAV scan is on: clean, found with its signature, or not scanned with the reason), refused files (`refused`) and `malware_scan`: whether ClamAV scans downloads (INFERENCE_MALWARE_SCAN, off by default), its signatures and their age",
+    "summary": "The model table as the engine sees it: downloaded, offered, fits in memory, load state, download progress, the checks of each file (`checks`, with `checks.clamav` when the ClamAV scan is on: clean, found with its signature, or not scanned with the reason), refused files (`refused`) and `malware_scan`: whether ClamAV scans downloads (INFERENCE_MALWARE_SCAN, off by default), its signatures and their age. Includes artifact checks, quantization, estimated memory and observed cgroup memory where available.",
     "tags": [
      "management"
     ],
@@ -1767,7 +1767,7 @@
     }
    },
    "post": {
-    "summary": "Download a model of the table, or a GGUF file of Hugging Face, check it, then offer it; the engine restarts",
+    "summary": "Check and download a model from the table or a pinned set of GGUF files from Hugging Face, then offer it",
     "tags": [
      "management"
     ],
@@ -1831,6 +1831,112 @@
              "type": "string"
             },
             "description": "SHA-256 sums of shipped templates whose findings were looked at and accepted"
+           },
+           "context": {
+            "type": "integer",
+            "minimum": 1024,
+            "description": "Total context tokens, default 4096"
+           },
+           "context_max": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 4194304,
+            "description": "Largest supported context for this model, default 4096"
+           },
+           "quantization": {
+            "type": "string",
+            "description": "Primary model quantization"
+           },
+           "artifacts": {
+            "type": "array",
+            "items": {
+             "type": "object",
+             "required": [
+              "type",
+              "repository",
+              "revision",
+              "file",
+              "sha256",
+              "size",
+              "required"
+             ],
+             "properties": {
+              "type": {
+               "enum": [
+                "shard",
+                "ple",
+                "draft",
+                "projector"
+               ]
+              },
+              "repository": {
+               "type": "string"
+              },
+              "revision": {
+               "type": "string",
+               "pattern": "^[0-9a-f]{40}$"
+              },
+              "file": {
+               "type": "string"
+              },
+              "sha256": {
+               "type": "string",
+               "pattern": "^[0-9a-f]{64}$"
+              },
+              "size": {
+               "type": "integer",
+               "minimum": 1
+              },
+              "required": {
+               "type": "boolean"
+              },
+              "enabled": {
+               "type": "boolean"
+              },
+              "quantization": {
+               "type": "string"
+              }
+             }
+            }
+           },
+           "embedding_table": {
+            "type": "object",
+            "properties": {
+             "placement": {
+              "enum": [
+               "auto",
+               "cpu"
+              ]
+             },
+             "lazy_mode": {
+              "enum": [
+               "auto",
+               "on",
+               "off"
+              ]
+             },
+             "load_mode": {
+              "enum": [
+               "auto",
+               "none",
+               "mmap",
+               "mlock",
+               "mmap+mlock",
+               "dio"
+              ]
+             }
+            }
+           },
+           "tensor_placement": {
+            "type": "object",
+            "additionalProperties": {
+             "type": "string"
+            },
+            "description": "Exact tensor names mapped to CPU or a numbered buffer of the engine backend"
+           },
+           "options": {
+            "type": "object",
+            "description": "Tuning options from docs/interfaces.md. Supply context at the top level."
            }
           }
          }

@@ -39,8 +39,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from inference import admission, discovery, files, malware, screen, table, templates
-from inference.config import PICKLE, File, Invalid
+from inference import admission, artifacts, discovery, files, malware, memory, screen, table, templates
+from inference.config import PICKLE, Config, File, Invalid, parse_model, validate_model_settings
 from inference.render import ContainerPaths
 
 ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -75,17 +75,15 @@ def custom(paths: ContainerPaths) -> dict[str, dict[str, Any]]:
 
 
 def entry_files(entry: dict[str, Any]) -> list[File]:
-    model = table.model(entry)
-    found = [File(**model["model"])]
-    if "draft" in model:
-        found.append(File(**model["draft"]))
-    return found
+    return parse_model(table.model(entry), table.SOURCE).files()
 
 
 class Control:
     def __init__(self, paths: ContainerPaths, models: dict[str, dict[str, Any]], environment: list[str], gpu: bool,
                  fixed: bool, changed: Callable[[], None], scanner: malware.Scanner | None = None,
-                 hub_catalog: tuple[discovery.Source, ...] = (), hub_ruleset: Path | None = None) -> None:  # fmt: skip
+                 hub_catalog: tuple[discovery.Source, ...] = (), hub_ruleset: Path | None = None, *,
+                 backend: str = "cpu", configuration: Callable[[dict[str, Any]], dict[str, Any]] = table.model,
+                 budget: int | None = None, unified: bool = False) -> None:  # fmt: skip
         self.paths = paths
         self.environment = environment  # the ids of INFERENCE_MODELS: not removed here
         self.gpu = gpu
@@ -97,8 +95,13 @@ class Control:
         self.discovery = discovery.Catalog(hub_catalog, scanner)
         self.hub_ruleset = hub_ruleset
         self.verification: dict[str, Any] = {"state": "idle" if hub_ruleset else "scanner_disabled"}
+        self.backend = backend
+        self.configuration = configuration
+        self.budget = budget
+        self.unified = unified
         self.lock = threading.Lock()
         self.downloads: dict[str, dict[str, Any]] = {}
+        self.removed: set[str] = set()
 
     @property
     def added_file(self) -> Path:
@@ -125,37 +128,57 @@ class Control:
         return 0
 
     def models(self) -> dict[str, Any]:
-        memory = memory_mb()
-        offered = set(self.environment) | set(self.added())
+        limit = memory_mb()
+        if self.budget is not None:
+            limit = min(limit, self.budget) if limit is not None else self.budget
+        with self.lock:
+            offered = set(self.environment) | set(self.added())
+            entries = dict(self.table)
+            downloads = dict(self.downloads)
         checked = self.screen.results()
         listed = []
-        for mid, entry in self.table.items():
+        for mid, entry in entries.items():
             needed = entry_files(entry)
             size = sum(f.size for f in needed)
             downloaded = all(self.paths.model_file(f.sha256).exists() and self._have(f) == f.size for f in needed)
             need = entry["needs"]
+            try:
+                selected = parse_model(self.configuration(entry), table.SOURCE)
+                validate_model_settings(selected, self.backend, {}, self.budget)
+                problem = None
+            except ValueError as exc:
+                selected = parse_model(table.model(entry), table.SOURCE)
+                problem = str(exc)
+            estimate = memory.estimate(selected, self.backend, self.unified, {}, profile=entry.get("memory_profile"))
+            estimated = estimate["estimated_total_bytes"]
+            memory_needed = max(need["memory_mb"], (estimated + memory.MIB - 1) // memory.MIB) if estimated else need["memory_mb"]
             found: dict[str, Any] = {
                 "id": mid, "name": entry["name"], "purpose": entry["purpose"], "license": entry["license"],
-                "size_bytes": size, "memory_mb": need["memory_mb"], "gpu": need["gpu"], "context": entry["context"],
+                "size_bytes": size, "memory_mb": memory_needed, "gpu": need["gpu"], "context": selected.options["ctx-size"],
                 "tools": entry["tools"], "downloaded": downloaded, "offered": mid in offered,
                 "fixed": mid in self.environment or self.fixed,
-                "fits": (memory is None or need["memory_mb"] <= memory) and (self.gpu or not need["gpu"]),
+                "fits": problem is None and (limit is None or memory_needed <= limit) and (self.gpu or not need["gpu"]),
+                "estimated_memory": estimate, "configuration_error": problem,
+                "quantization": selected.quantization or None,
+                "embedding_quantization": next((a.quantization for a in selected.active("ple")), None),
+                "artifacts": [{"type": a.type, "size_bytes": a.file.size, "sha256": a.file.sha256,
+                               "required": a.required, "quantization": a.quantization or None,
+                               "checks": checked.get(a.file.sha256)} for a in selected.artifacts if a.enabled],
                 "template": entry["template"], "source": f"{entry['repository']}@{entry['revision']} {entry['file']}",
                 "custom": mid not in self.base,
             }  # fmt: skip
             result = checked.get(entry["sha256"])
             if result:
                 found["checks"] = result
-            with self.lock:
-                running = self.downloads.get(mid)
-                if running:
-                    done = sum(min(self._have(f), f.size) for f in needed)
-                    found["download"] = {**running, "bytes": done, "total": size}
+            running = downloads.get(mid)
+            if running:
+                done = sum(min(self._have(f), f.size) for f in needed)
+                found["download"] = {**running, "bytes": done, "total": size}
             listed.append(found)
-        refused = {i: d for i, d in self.downloads.items() if d.get("state") == "failed" and i not in self.table}
+        refused = {i: d for i, d in downloads.items() if d.get("state") == "failed" and i not in entries}
         scan = self.screen.scanner.describe() if self.screen.scanner else {"enabled": False}
-        return {"memory_mb": memory, "gpu": self.gpu, "fixed": self.fixed, "models": listed, "refused": refused,
-                "malware_scan": scan, "discovery": self.discovery.listed(),
+        return {"memory_mb": limit, "gpu": self.gpu, "fixed": self.fixed, "models": listed, "refused": refused,
+                "observed_memory": memory.observed(), "malware_scan": scan, "discovery": self.discovery.listed(),
                 "discovery_verification": self.verification}  # fmt: skip
 
     def verify_discovered(self, given: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -224,19 +247,27 @@ class Control:
         sha, size = str(found["lfs"].get("oid", "")), found["lfs"].get("size")
         if not re.fullmatch(r"[0-9a-f]{64}", sha) or not isinstance(size, int) or size <= 0:
             return 502, {"error": "Hugging Face gave no SHA-256 and size for the file"}
-        entry = {
+        entry: dict[str, Any] = {
             "id": mid, "name": f"{repository} {path}", "purpose": "chat", "repository": repository,
             "revision": commit, "file": path, "size": size, "sha256": sha, "license": "see the repository",
-            "context": 4096, "context_max": 4096, "tools": False, "template": template,
+            "context": given.get("context", 4096), "context_max": given.get("context_max", 4096),
+            "tools": False, "template": template,
             "needs": {"memory_mb": size * 6 // 5 // 2**20 + 512, "gpu": False},
             "checked": time.strftime("%Y-%m-%d", time.gmtime()), "note": "added on the management page",
             **({"accept_template": accepted} if accepted else {}),
+            **{key: given[key] for key in ("artifacts", "embedding_table", "tensor_placement", "quantization", "options")
+               if key in given},
         }  # fmt: skip
         try:
             table.check({"schema": 1, "models": [entry]})
+            selected = parse_model(table.model(entry), table.SOURCE)
+            validate_model_settings(selected, self.backend, {}, self.budget)
+            entry["needs"]["memory_mb"] = sum(f.size for f in selected.files()) * 6 // 5 // memory.MIB + 512
         except ValueError as exc:
             return 400, {"error": str(exc)}
         with self.lock:
+            if mid in self.table or self.downloads.get(mid, {}).get("state") == "downloading":
+                return 409, {"error": f"the id {mid!r} is taken"}
             self.downloads[mid] = {"state": "downloading", "pinned": {"revision": commit, "sha256": sha, "size": size},
                                    "hugging_face_scan": screen.hub_scan(found)}  # fmt: skip
         threading.Thread(target=self._download, args=(mid, entry), daemon=True).start()
@@ -260,8 +291,12 @@ class Control:
 
     def _download(self, mid: str, entry: dict[str, Any]) -> None:
         try:
-            for file in entry_files(entry):
-                self.screen.admit(file, self.paths.model_file(file.sha256), entry.get("accept_template", []))
+            model = parse_model(self.configuration(entry), table.SOURCE)
+            validate_model_settings(model, self.backend, {}, self.budget)
+            estimate = memory.estimate(model, self.backend, self.unified, {}, profile=entry.get("memory_profile"))
+            if self.budget is not None and (estimate["estimated_total_bytes"] or sum(f.size for f in model.files())) > self.budget * memory.MIB:
+                raise RuntimeError(f"{mid} exceeds the {self.budget} MiB memory budget")
+            artifacts.admit(model, self.paths, self.screen)
             with self.lock:
                 if mid not in self.table:  # from Hugging Face: kept with its pins
                     kept = {k: v for k, v in custom(self.paths).items()}
@@ -283,6 +318,8 @@ class Control:
         if self.fixed or mid in self.environment:
             return 409, {"error": f"{mid} is set by the configuration (INFERENCE_MODELS); change it there"}
         with self.lock:
+            if any(d.get("state") == "downloading" for d in self.downloads.values()):
+                return 409, {"error": "wait until the active model downloads finish"}
             ids = self.added()
             if mid not in ids:
                 return 404, {"error": f"{mid} was not added here"}
@@ -290,17 +327,26 @@ class Control:
             if mid in custom(self.paths):
                 kept = {k: v for k, v in custom(self.paths).items() if k != mid}
                 files.write(self.paths.etc / "custom.json", json.dumps(kept, indent=1) + "\n", 0o600)
-            still = {f.sha256 for i in [*self.environment, *ids] if i != mid for f in entry_files(self.table[i])}
-            for file in entry_files(self.table[mid]):
-                if file.sha256 not in still:
-                    target = self.paths.model_file(file.sha256)
-                    for path in (target, target.with_name(target.name + ".verified")):
-                        path.unlink(missing_ok=True)
+            self.removed.update(f.sha256 for f in entry_files(self.table[mid]))
             self.downloads.pop(mid, None)
             if mid not in self.base:
                 del self.table[mid]
         self.changed()
         return 200, {"id": mid, "offered": False}
+
+
+    def remove_unused(self, running: Config) -> None:
+        """Delete files only after the router has confirmed its replacement configuration."""
+        with self.lock:
+            if any(d.get("state") == "downloading" for d in self.downloads.values()):
+                return
+            wanted = {f.sha256 for model in running.models for f in model.files()}
+            wanted.update(f.sha256 for mid in self.added() for f in entry_files(self.table[mid]))
+            for checksum in self.removed - wanted:
+                target = self.paths.model_file(checksum)
+                for path in (target, target.with_name(target.name + ".verified")):
+                    path.unlink(missing_ok=True)
+            self.removed.intersection_update(wanted)
 
 
 class Handler(BaseHTTPRequestHandler):

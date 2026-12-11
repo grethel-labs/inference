@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from inference.config import MODEL_ID, SHA256, Invalid, options
+from inference.config import MODEL_ID, Invalid, parse_model, repository_file
 
 TABLE = Path(__file__).resolve().parents[1] / "models" / "table.json"
 SOURCE = os.environ.get("INFERENCE_HUB", "https://huggingface.co").rstrip("/")  # another only in tests
@@ -18,7 +18,8 @@ REQUIRED = {
     "id", "name", "purpose", "repository", "revision", "file", "size", "sha256", "license",
     "context", "context_max", "needs", "tools", "checked", "template",
 }  # fmt: skip
-OPTIONAL = {"options", "draft", "note", "accept_template"}
+OPTIONAL = {"options", "draft", "note", "accept_template", "artifacts", "embedding_table", "tensor_placement",
+            "quantization", "memory_profile"}
 
 
 def url(repository: str, revision: str, file: str) -> str:
@@ -40,23 +41,18 @@ def check(raw: Any) -> dict[str, dict[str, Any]]:
             raise Invalid(f"{what} has no {sorted(unknown)[0]!r}")
         if not MODEL_ID.fullmatch(str(entry["id"])) or entry["id"] in found:
             raise Invalid(f"{what}: ids are short, lowercase and different")
-        for part in ("repository", "revision", "file"):
-            if not isinstance(entry[part], str) or not entry[part] or ".." in entry[part]:
-                raise Invalid(f"{what}: {part} is missing")
-        if len(entry["revision"]) != 40:
-            raise Invalid(f"{what}: revision must be a full commit, not a branch")
-        files = [entry, *([entry["draft"]] if "draft" in entry else [])]
-        for file in files:
-            if not SHA256.fullmatch(str(file.get("sha256"))) or not isinstance(file.get("size"), int):
-                raise Invalid(f"{what}: every file needs its size and sha256")
-        if not (isinstance(entry["context"], int) and 1024 <= entry["context"] <= entry["context_max"]):
+        repository_file(entry, what, SOURCE)
+        if (type(entry["context"]) is not int or type(entry["context_max"]) is not int
+                or not 1024 <= entry["context"] <= entry["context_max"] <= 4_194_304):
             raise Invalid(f"{what}: context must be between 1024 and context_max")
         needs = entry["needs"]
         if not isinstance(needs, dict) or set(needs) != {"memory_mb", "gpu"}:
             raise Invalid(f"{what}: needs must be {{memory_mb, gpu}}")
+        if "memory_profile" in entry and entry["memory_profile"] != "qwen4-35b-a3b":
+            raise Invalid(f"{what}: unknown memory profile")
         if entry["purpose"] not in ("chat", "test") or not isinstance(entry["tools"], bool):
             raise Invalid(f"{what}: purpose is chat or test, tools true or false")
-        options(entry.get("options", {}), f"{what}: options")
+        parse_model(model(entry), SOURCE)
         found[entry["id"]] = entry
     return found
 
@@ -82,6 +78,9 @@ def model(entry: dict[str, Any], default: bool = False, context: int | None = No
         },
         "options": {**entry.get("options", {}), "ctx-size": context or entry["context"]},
     }
+    for key in ("artifacts", "embedding_table", "tensor_placement", "quantization"):
+        if key in entry:
+            found[key] = entry[key]
     if default:
         found["default"] = True
     if "draft" in entry:

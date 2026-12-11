@@ -32,6 +32,7 @@ MAX_ARRAY = 2**24  # a vocabulary has a few hundred thousand entries
 MAX_DIMS = 4
 MAX_HEADER = 256 * 2**20  # header, metadata and tensor table together
 TEMPLATE_KEY = "tokenizer.chat_template"
+PLE_TENSOR = "per_layer_token_embd.weight"
 
 # GGML types: (elements per block, bytes per block), from ggml/src/ggml.c. A type that
 # is not here is refused: its size, and so where the data ends, would be a guess.

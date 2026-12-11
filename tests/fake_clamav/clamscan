@@ -14,7 +14,9 @@ args = sys.argv[1:]
 database = Path(next(a.split("=", 1)[1] for a in args if a.startswith("--database=")))
 target = args[-1]
 mode = (database / "stub").read_text().strip() if (database / "stub").exists() else "clean"
-with open(target, "rb") as fh:
+# The inherited descriptor is exposed under /dev/fd on macOS test machines.
+source = target.replace("/proc/self/fd/", "/dev/fd/", 1) if sys.platform == "darwin" else target
+with open(source, "rb") as fh:
     size = len(fh.read())
 with (database / "stub.log").open("a") as log:
     log.write(json.dumps({"args": args, "size": size, "uid": os.getuid()}) + "\n")

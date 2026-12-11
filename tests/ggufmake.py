@@ -31,7 +31,7 @@ def _pad(n):
 
 
 def make(name="m", template=TEMPLATE, tensors=((32,), (64, 2)), extra=None, trailing=b"", offset_shift=0,
-         unpadded_end=False, dirty_padding=False, plain=False):
+         unpadded_end=False, dirty_padding=False, plain=False, names=None):
     """A GGUF file as bytes: F32 tensors of the given shapes, filled with a pattern."""
     kv = {"general.architecture": "llama", "general.name": name, "general.alignment": ALIGN}
     if template is not None:
@@ -43,7 +43,7 @@ def make(name="m", template=TEMPLATE, tensors=((32,), (64, 2)), extra=None, trai
         size = 4
         for d in dims:
             size *= d
-        table += _string(f"t{n}") + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims)
+        table += _string(names[n] if names is not None else f"t{n}") + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims)
         table += struct.pack("<IQ", 0, offset + (offset_shift if n == len(tensors) - 1 else 0))
         chunk = b"\1" * size if plain else bytes((n * 7 + i) % 251 + 1 for i in range(size))
         data += chunk + b"\0" * (_pad(size) - size)

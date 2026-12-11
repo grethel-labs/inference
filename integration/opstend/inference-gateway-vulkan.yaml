@@ -39,7 +39,7 @@ services:
       - {name: INFERENCE_GO_BACK, value: "0"}
     health: {kind: tcp, port: 9444}
     cpus: 8
-    memory_mb: 32768
+    memory_mb: 65536
     read_only: true
 settings:
   - name: names
@@ -52,7 +52,7 @@ settings:
   - name: local_model
     label: Local model loaded at start
     type: select
-    options: [qwen3.6-35b-a3b, qwen3.5-4b, qwen3-0.6b]
+    options: [qwen3.6-35b-a3b, qwen3.5-4b, qwen3-0.6b, qwen4-35b-a3b, qwen4-35b-a3b-q8-ple]
     default: qwen3.6-35b-a3b
     required: true
     env: INFERENCE_MODELS
@@ -70,6 +70,53 @@ settings:
     env: INFERENCE_HUB_CATALOG
     service: engine
     help: Comma-separated OWNER/REPOSITORY or OWNER/REPOSITORY@REVISION. Candidate revisions are listed for review.
+  - name: parallel
+    label: Maximum concurrent requests
+    type: number
+    env: INFERENCE_PARALLEL
+    service: engine
+    help: Leave empty for the model default. Concurrent requests share the context allocation.
+  - name: cache_type
+    label: KV cache quantization
+    type: select
+    env: INFERENCE_CACHE_TYPE
+    options: [f16, bf16, q8_0, q4_0, q4_1, iq4_nl, q5_0, q5_1]
+    service: engine
+    help: Sets both the key and value cache type. Leave empty for the model default.
+  - name: embedding_placement
+    label: Embedding table placement
+    type: select
+    env: INFERENCE_EMBEDDING_PLACEMENT
+    options: [auto, cpu]
+    service: engine
+    help: CPU placement keeps the table in system memory. Leave empty for the model default.
+  - name: embedding_lazy
+    label: Load embedding rows on demand
+    type: select
+    env: INFERENCE_EMBEDDING_LAZY
+    options: [auto, "on", "off"]
+    service: engine
+    help: On needs CPU placement and mmap. Leave empty for the model default.
+  - name: embedding_load_mode
+    label: Model loading mode
+    type: select
+    env: INFERENCE_EMBEDDING_LOAD_MODE
+    options: [auto, mmap, none, mlock, mmap+mlock, dio]
+    service: engine
+    help: Applies to models with embedding tables. Leave empty for the model default.
+  - name: memory_budget_mib
+    label: Inference memory budget in MiB
+    type: number
+    env: INFERENCE_MEMORY_BUDGET_MIB
+    service: engine
+    help: The service checks estimated memory for the model, context and concurrency against this budget.
+  - name: unified_memory
+    label: Shared CPU and GPU memory
+    type: select
+    env: INFERENCE_UNIFIED_MEMORY
+    options: ["0", "1"]
+    service: engine
+    help: Choose 1 when the CPU and GPU use the same physical memory.
   - name: malware_scan
     label: Scan downloaded models with ClamAV
     type: select
@@ -229,5 +276,5 @@ notes:
   - Claude is offered through a cloud connection with an Anthropic API key, not through a subscription.
   - A cloud connection to an address other than the listed providers needs its host in the egress allowlist.
   - The first start downloads the local model before the engine answers; qwen3.6-35b-a3b is 22.9 GB.
-  - Not tried in a container with a GPU. The engine's memory limit is sized for qwen3.6-35b-a3b on a GPU that shares the machine's memory.
+  - The Vulkan container ran Qwen4 with an IQ4_NL embedding table and Q8_0 KV cache on a Radeon 8060S under a 64 GiB memory budget.
   - The setting malware_scan does not change the memory limit. With it on, raise the engine's memory by about 1.5 GB (ClamAV holds its signatures, upwards of 1.2 GB, while it scans) or a scan may end out of memory and the file is refused.

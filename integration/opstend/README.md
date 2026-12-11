@@ -14,8 +14,9 @@ to bring them together.
 - Installed, updated (image and adapter definition, each tried on a copy first) and
   reconfigured by a running OpsTend on lab nodes: the engine on a CPU with a small
   model, and the gateway without local models with a real ChatGPT account.
-- **Not tried: the gateway with the engine installed by OpsTend**, and a GPU in a
-  container.
+- The Vulkan container ran Qwen4 with separate embeddings and concurrent requests
+  on a Radeon 8060S. [Hardware measurements](../../docs/measured.md#qwen4-35b-a3b-on-strix-halo).
+- **Not tried: the gateway with the engine installed by OpsTend.**
 
 ## 1. As an application OpsTend installs
 
@@ -81,6 +82,19 @@ Things OpsTend has to handle that the manifest cannot say:
   `INFERENCE_GO_BACK=0`: a start that does not become healthy exits with code 1, so
   that OpsTend's own way back applies.
 - **An upgrade is a new image tag** on the same volumes; going back is the previous tag.
+
+### Qwen4 and multi-file models
+
+The Vulkan manifests expose Qwen4 UD-Q4_K_XL with either the IQ4_NL or Q8_0 embedding
+table. They also expose context, concurrency, KV quantization, placement, lazy
+loading, loading mode and the memory budget. An empty setting uses the model's
+catalog value. This release's model table and digest-pinned images are needed before
+these manifests can be vendored into OpsTend. The existing job and rollback workflow
+continues to require a healthy answer.
+
+The Vulkan service has a 64 GiB container limit. For a selected model and starting
+context, reserve the model's required RAM in OpsTend and include the gateway's share
+if it runs beside the engine. See the [64 GiB example and measurement limits](../../docs/container.md#qwen4-on-128-gib-unified-memory).
 
 ## 1b. The AI gateway, as an application OpsTend installs
 

@@ -6,14 +6,25 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from inference import templates
 
 ENGINE_RELEASES = "https://github.com/ggml-org/llama.cpp/releases/download"
+HUB = "https://huggingface.co"
+REPOSITORY = re.compile(r"[A-Za-z0-9._-]{1,96}/[A-Za-z0-9._-]{1,96}")
+REVISION = re.compile(r"[0-9a-f]{40}")
+FILENAME = re.compile(r"[A-Za-z0-9._+/-]{1,255}")
+NUMBERED = re.compile(r"([A-Za-z0-9._+-]+)-(\d{5})-of-(\d{5})\.gguf")
+ARTIFACT_TYPES = ("shard", "ple", "draft", "projector")
+LOAD_MODES = ("auto", "none", "mmap", "mlock", "mmap+mlock", "dio")
+LAZY_MODES = ("auto", "on", "off")
+KV_TYPES = ("f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1")
 BACKENDS = ("vulkan", "rocm", "cuda", "cpu")
 ARCHES = ("x64", "arm64")
 MODEL_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -66,6 +77,26 @@ class File:
     sha256: str
     size: int
 
+    @property
+    def name(self) -> str:
+        return urlsplit(self.url).path.rsplit("/", 1)[-1]
+
+
+@dataclass(frozen=True)
+class Artifact:
+    type: str
+    file: File
+    required: bool
+    enabled: bool
+    quantization: str = ""
+
+
+@dataclass(frozen=True)
+class EmbeddingTable:
+    placement: str = "auto"
+    lazy_mode: str | None = None
+    load_mode: str | None = None
+
 
 @dataclass(frozen=True)
 class Model:
@@ -80,8 +111,22 @@ class Model:
     template: str = ""  # the reviewed chat template (templates/) the engine uses for it
     accept_template: tuple[str, ...] = ()  # SHA-256 of shipped templates accepted despite a finding
 
+    artifacts: tuple[Artifact, ...] = ()
+    embedding_table: EmbeddingTable | None = None
+    tensor_placement: dict[str, str] = field(default_factory=dict)
+    quantization: str = ""
+
+    def active(self, kind: str) -> list[Artifact]:
+        return [artifact for artifact in self.artifacts if artifact.type == kind and artifact.enabled]
+
+    def companion(self, kind: str) -> File | None:
+        active = self.active(kind)
+        return active[0].file if active else self.draft if kind == "draft" else self.projector
+
     def files(self) -> list[File]:
-        return [f for f in (self.model, self.draft, self.projector) if f is not None]
+        return [f for f in (self.model, self.draft, self.projector) if f is not None] + [
+            a.file for a in self.artifacts if a.enabled
+        ]
 
 
 @dataclass(frozen=True)
@@ -114,6 +159,8 @@ class Config:
     models: list[Model]
     source: dict[str, Any] = field(default_factory=dict, compare=False)  # as it was given
     malware_scan: bool = False  # ClamAV on every model file that fits (inference/malware.py)
+    memory_budget_mib: int | None = None
+    unified_memory: bool = False
 
     def canonical(self) -> str:
         """The configuration as text that is the same for the same content."""
@@ -133,13 +180,75 @@ def _exactly(value: Any, what: str, required: set[str], optional: frozenset[str]
 
 def _file(value: Any, what: str) -> File:
     d = _exactly(value, what, {"url", "sha256", "size"})
-    if not str(d["url"]).startswith("https://"):
+    if not isinstance(d["url"], str) or not d["url"].startswith("https://"):
         raise Invalid(f"{what}: the url must begin with https://")
-    if not SHA256.fullmatch(str(d["sha256"])):
+    return _pinned(d, d["url"], what)
+
+
+def _pinned(d: dict[str, Any], url: str, what: str) -> File:
+    if PICKLE.search(urlsplit(url).path):
+        raise Invalid(f"{what}: only GGUF files are used; this format can run code when loaded")
+    if not isinstance(d["sha256"], str) or not SHA256.fullmatch(d["sha256"]):
         raise Invalid(f"{what}: sha256 must be 64 hex digits")
-    if not isinstance(d["size"], int) or d["size"] <= 0:
+    if type(d["size"]) is not int or d["size"] <= 0:
         raise Invalid(f"{what}: size must be the file's length in bytes")
-    return File(d["url"], d["sha256"], d["size"])
+    return File(url, d["sha256"], d["size"])
+
+
+def repository_file(d: dict[str, Any], what: str, source: str = HUB) -> File:
+    repository, revision, filename = (d.get(key) for key in ("repository", "revision", "file"))
+    if not isinstance(repository, str) or not REPOSITORY.fullmatch(repository) or ".." in repository:
+        raise Invalid(f"{what}: repository must be OWNER/NAME")
+    if not isinstance(revision, str) or not REVISION.fullmatch(revision):
+        raise Invalid(f"{what}: revision must be a full lowercase commit SHA")
+    if (not isinstance(filename, str) or not FILENAME.fullmatch(filename)
+            or any(part in ("", ".", "..") for part in filename.split("/"))
+            or not filename.endswith((".gguf", ".gguf_file"))):
+        raise Invalid(f"{what}: file must be a relative GGUF filename in the repository")
+    return _pinned(d, f"{source}/{repository}/resolve/{revision}/{filename}", what)
+
+
+def _quantization(value: Any, what: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", value):
+        raise Invalid(f"{what}: invalid quantization name")
+    return value
+
+
+def _artifact(value: Any, what: str, source: str) -> Artifact:
+    d = _exactly(value, "an artifact", {"type", "repository", "revision", "file", "sha256", "size", "required"},
+                 {"quantization", "enabled"})
+    if d["type"] not in ARTIFACT_TYPES or type(d["required"]) is not bool:
+        raise Invalid(f"{what}: artifact needs a type from {ARTIFACT_TYPES} and a boolean required flag")
+    enabled = d.get("enabled", d["required"])
+    if type(enabled) is not bool or (d["required"] and not enabled):
+        raise Invalid(f"{what}: a required artifact cannot be disabled")
+    quant = _quantization(d["quantization"], what) if "quantization" in d else ""
+    return Artifact(d["type"], repository_file(d, what, source), d["required"], enabled, quant)
+
+
+def _embedding(value: Any, what: str) -> EmbeddingTable:
+    d = _exactly(value, "embedding_table", set(), {"placement", "lazy_mode", "load_mode"})
+    placement, lazy, load_mode = d.get("placement", "auto"), d.get("lazy_mode"), d.get("load_mode")
+    if placement not in ("auto", "cpu"):
+        raise Invalid(f"{what}: embedding_table.placement is auto or cpu")
+    if "lazy_mode" in d and lazy not in LAZY_MODES:
+        raise Invalid(f"{what}: embedding_table.lazy_mode is one of {LAZY_MODES}")
+    if "load_mode" in d and load_mode not in LOAD_MODES:
+        raise Invalid(f"{what}: embedding_table.load_mode is one of {LOAD_MODES}")
+    if lazy == "on" and (placement != "cpu" or load_mode != "mmap"):
+        raise Invalid(f"{what}: lazy loading needs CPU placement and mmap")
+    return EmbeddingTable(placement, lazy, load_mode)
+
+
+def _tensor_placement(value: Any, what: str) -> dict[str, str]:
+    if not isinstance(value, dict) or len(value) > 256:
+        raise Invalid(f"{what}: tensor_placement must map up to 256 tensor names to buffer types")
+    for tensor, buffer in value.items():
+        if not isinstance(tensor, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", tensor):
+            raise Invalid(f"{what}: tensor_placement needs exact tensor names")
+        if not isinstance(buffer, str) or not re.fullmatch(r"CPU|(?:Vulkan|CUDA|ROCm)[0-9]{1,2}", buffer):
+            raise Invalid(f"{what}: unsupported tensor buffer type {buffer!r}")
+    return dict(value)
 
 
 def options(value: Any, what: str) -> dict[str, Any]:
@@ -161,7 +270,7 @@ def parse(raw: Any) -> Config:
         raw,
         "the configuration",
         {"service", "environment", "engine", "listen", "models"},
-        {"models_max", "defaults", "malware_scan"},
+        {"models_max", "defaults", "malware_scan", "memory_budget_mib", "unified_memory"},
     )
     if top["service"] != "inference":
         raise Invalid("service must be 'inference'")
@@ -194,42 +303,9 @@ def parse(raw: Any) -> Config:
     models: list[Model] = []
     if not isinstance(top["models"], list) or not top["models"]:
         raise Invalid("models must be a list with at least one model")
-    for entry in top["models"]:
-        d = _exactly(
-            entry,
-            "a model",
-            {"id", "model", "license"},
-            {"draft", "projector", "options", "default", "tools", "template", "accept_template"},
-        )
-        if not MODEL_ID.fullmatch(str(d["id"])):
-            raise Invalid("a model id has small letters, digits, '.', '_' or '-'")
-        what = f"model {d['id']}"
-        if "template" not in d:
-            raise Invalid(f"{what}: name its reviewed chat template (templates/index.json), e.g. \"template\": "
-                          "\"qwen3\"; the template inside a model file is never used")  # fmt: skip
-        if str(d["template"]) not in templates.index():
-            raise Invalid(f"{what}: no reviewed chat template {d['template']!r}; there are: "
-                          f"{', '.join(sorted(templates.index()))}")  # fmt: skip
-        accepted = d.get("accept_template", [])
-        if not isinstance(accepted, list) or not all(SHA256.fullmatch(str(a)) for a in accepted):
-            raise Invalid(f"{what}: accept_template is a list of SHA-256 sums of shipped chat templates")
-        for part in ("model", "draft", "projector"):
-            if isinstance(d.get(part), dict) and PICKLE.search(str(d[part].get("url", "")).split("?")[0]):
-                raise Invalid(f"{what}: {part}: only GGUF files are used; this format can run code when loaded")
-        models.append(
-            Model(
-                id=d["id"],
-                model=_file(d["model"], f"{what}: model"),
-                draft=_file(d["draft"], f"{what}: draft") if d.get("draft") else None,
-                projector=_file(d["projector"], f"{what}: projector") if d.get("projector") else None,
-                options=options(d.get("options", {}), f"{what}: options"),
-                default=bool(d.get("default", False)),
-                license=str(d["license"]),
-                tools=bool(d.get("tools", True)),
-                template=str(d["template"]),
-                accept_template=tuple(str(a) for a in accepted),
-            )
-        )
+    source = os.environ.get("INFERENCE_HUB", HUB).rstrip("/")
+    models = [parse_model(entry, source) for entry in top["models"]]
+    defaults = options(top.get("defaults", {}), "defaults")
     if len({m.id for m in models}) != len(models):
         raise Invalid("model ids must be different")
     models_max = top.get("models_max", 1)
@@ -239,6 +315,14 @@ def parse(raw: Any) -> Config:
         raise Invalid("more default models than may be loaded at once")
     if top.get("malware_scan", "off") not in ("off", "on"):
         raise Invalid("malware_scan is off or on: whether ClamAV scans model files (docs/model-files.md)")
+    budget = top.get("memory_budget_mib")
+    if "memory_budget_mib" in top and (type(budget) is not int or not 1 <= budget <= 2**30):
+        raise Invalid("memory_budget_mib must be a positive number of MiB")
+    for model in models:
+        validate_model_settings(model, e["backend"], defaults, budget)
+    unified = top.get("unified_memory", False)
+    if type(unified) is not bool:
+        raise Invalid("unified_memory must be a boolean")
     return Config(
         environment=top["environment"],
         engine=Engine(e["build"], e["backend"], e["arch"], e["sha256"]),
@@ -247,11 +331,79 @@ def parse(raw: Any) -> Config:
         names=list(names),
         allow_from=allow,
         models_max=models_max,
-        defaults=options(top.get("defaults", {}), "defaults"),
+        defaults=defaults,
         models=models,
         source=json.loads(json.dumps(raw)),
         malware_scan=top.get("malware_scan") == "on",
+        memory_budget_mib=budget,
+        unified_memory=unified,
     )
+
+
+def validate_model_settings(
+    model: Model, backend: str, defaults: dict[str, Any], budget: int | None = None
+) -> None:
+    if budget is not None and model.options.get("cache-ram", defaults.get("cache-ram")) == -1:
+        raise Invalid(f"{model.id}: an unlimited prompt cache cannot be used with a memory budget")
+    load = model.embedding_table and model.embedding_table.load_mode
+    if load and {"mmap", "mlock"} & (defaults.keys() | model.options.keys()):
+        raise Invalid(f"{model.id}: load_mode cannot be combined with legacy mmap or mlock options")
+    for buffer in model.tensor_placement.values():
+        if buffer != "CPU" and buffer.rstrip("0123456789").lower() != backend:
+            raise Invalid(f"{model.id}: tensor buffer {buffer} does not match the engine backend")
+
+
+def parse_model(entry: Any, source: str = HUB) -> Model:
+    d = _exactly(
+        entry,
+        "a model",
+        {"id", "model", "license"},
+        {"draft", "projector", "options", "default", "tools", "template", "accept_template",
+         "artifacts", "embedding_table", "tensor_placement", "quantization"},
+    )
+    if not isinstance(d["id"], str) or not MODEL_ID.fullmatch(d["id"]):
+        raise Invalid("a model id has small letters, digits, '.', '_' or '-'")
+    what = f"model {d['id']}"
+    if not isinstance(d.get("template"), str) or d["template"] not in templates.index():
+        raise Invalid(f"{what}: choose a reviewed chat template from {', '.join(sorted(templates.index()))}; "
+                      "the template inside a model file is never used")
+    accepted = d.get("accept_template", [])
+    if not isinstance(accepted, list) or not all(isinstance(a, str) and SHA256.fullmatch(a) for a in accepted):
+        raise Invalid(f"{what}: accept_template is a list of SHA-256 sums of shipped chat templates")
+    raw_file = d["model"]
+    if isinstance(raw_file, dict) and "repository" in raw_file:
+        pinned = _exactly(raw_file, "a repository model file", {"repository", "revision", "file", "sha256", "size"})
+        primary = repository_file(pinned, what, source)
+    else:
+        primary = _file(raw_file, f"{what}: model")
+    parts = d.get("artifacts", [])
+    if not isinstance(parts, list) or len(parts) > 256:
+        raise Invalid(f"{what}: artifacts must be a list of up to 256 files")
+    model = Model(
+        id=d["id"],
+        model=primary,
+        draft=_file(d["draft"], f"{what}: draft") if d.get("draft") else None,
+        projector=_file(d["projector"], f"{what}: projector") if d.get("projector") else None,
+        options=options(d.get("options", {}), f"{what}: options"),
+        default=bool(d.get("default", False)),
+        license=str(d["license"]),
+        tools=bool(d.get("tools", True)),
+        template=d["template"],
+        accept_template=tuple(accepted),
+        artifacts=tuple(_artifact(part, what, source) for part in parts),
+        embedding_table=_embedding(d["embedding_table"], what) if "embedding_table" in d else None,
+        tensor_placement=_tensor_placement(d.get("tensor_placement", {}), what),
+        quantization=_quantization(d["quantization"], what) if "quantization" in d else "",
+    )
+    for kind in ("ple", "draft", "projector"):
+        if len(model.active(kind)) > 1 or (model.active(kind) and d.get(kind)):
+            raise Invalid(f"{what}: choose one active {kind} file")
+    selected = model.files()
+    if len({f.sha256 for f in selected}) != len(selected) and model.artifacts:
+        raise Invalid(f"{what}: active artifacts must be distinct files")
+    if model.embedding_table and model.embedding_table.placement == "cpu" and "per_layer_token_embd.weight" in model.tensor_placement:
+        raise Invalid(f"{what}: embedding_table already sets the placement of per_layer_token_embd.weight")
+    return model
 
 
 def load(path: str | Path) -> Config:

@@ -8,6 +8,7 @@ import ipaddress
 from pathlib import Path
 from typing import Any
 
+from inference import artifacts, gguf
 from inference.certs import Store
 from inference.config import Config
 
@@ -95,13 +96,28 @@ def presets(config: Config, paths: Paths) -> str:
     common = {"jinja": True, **config.defaults}
     lines = ["version = 1", "", "[*]", *(_option(k, v) for k, v in common.items())]
     for model in config.models:
-        lines += ["", f"[{model.id}]", f"model = {paths.model_file(model.model.sha256)}"]
+        lines += ["", f"[{model.id}]", f"model = {artifacts.model_path(model, paths)}"]
         # Never the template inside the file: the reviewed one of this repository.
         lines.append(f"chat-template-file = {paths.template_file(model.template)}")
-        if model.draft:
-            lines.append(f"model-draft = {paths.model_file(model.draft.sha256)}")
-        if model.projector:
-            lines.append(f"mmproj = {paths.model_file(model.projector.sha256)}")
+        if draft := model.companion("draft"):
+            lines.append(f"model-draft = {paths.model_file(draft.sha256)}")
+        if projector := model.companion("projector"):
+            lines.append(f"mmproj = {paths.model_file(projector.sha256)}")
+        if shards := artifacts.explicit_shards(model, paths):
+            if any(set(str(path)) & set(',\r\n"') for path in shards):
+                raise ValueError("the managed shard paths contain unsupported punctuation")
+            lines.append("shard = " + ",".join(str(path) for path in shards))
+        placement = dict(model.tensor_placement)
+        if embedding := model.embedding_table:
+            if embedding.placement == "cpu":
+                placement[gguf.PLE_TENSOR] = "CPU"
+            if embedding.load_mode is not None:
+                lines.append(_option("load-mode", embedding.load_mode))
+            if embedding.lazy_mode is not None:
+                lines.append(_option("lazy-mode", embedding.lazy_mode))
+        if placement:
+            encoded = ",".join(f"^{name.replace('.', '[.]')}$={buffer}" for name, buffer in placement.items())
+            lines.append(f"override-tensor = {encoded}")
         lines += [_option(k, v) for k, v in model.options.items()]
         if model.default:
             lines.append("load-on-startup = true")
@@ -140,6 +156,7 @@ def unit(config: Config, paths: Paths, groups: list[str] | None = None) -> str:
             ),
         ]
     )
+    limit = f"MemoryMax={config.memory_budget_mib}M\n" if config.memory_budget_mib is not None else ""
     return f"""[Unit]
 Description=Model API (llama.cpp router, OpenAI compatible)
 After=network-online.target inference-fence.service
@@ -174,7 +191,7 @@ LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 UMask=0077
 LimitMEMLOCK=infinity
-
+{limit}
 [Install]
 WantedBy=multi-user.target
 """

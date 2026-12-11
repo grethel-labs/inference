@@ -493,7 +493,8 @@ class Handler(BaseHTTPRequestHandler):
             elif (method, path) == ("POST", "/local/models"):
                 given = self._body()
                 if given.get("repository"):  # a GGUF file of Hugging Face: the engine pins and checks it
-                    keep = ("repository", "revision", "file", "template", "id", "accept_template")
+                    keep = ("repository", "revision", "file", "template", "id", "accept_template",
+                            "artifacts", "embedding_table", "tensor_placement", "quantization", "options", "context", "context_max")
                     wanted = {k: given[k] for k in keep if k in given}
                     if isinstance(wanted.get("id"), str):
                         wanted["id"] = wanted["id"].removeprefix("local:")

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from inference import backup as archive
-from inference import bench, certs, host, keys, malware, render, screen, templates
+from inference import artifacts, bench, certs, host, keys, malware, render, screen, templates
 from inference.api import Api
 from inference.config import Config, Model, parse
 from inference.render import Paths
@@ -171,13 +171,12 @@ def apply(config: Config, args: argparse.Namespace) -> dict[str, Any]:
         why = malware.wait(scanner, SIGNATURES_SECONDS)  # the service fetches them after the install
         if why:
             host.say(f"ClamAV: {why}")
-    for model in config.models:
-        for file in model.files():
-            checks.admit(file, paths.model_file(file.sha256), model.accept_template)
+    artifacts.prepare(config, paths, checks)
     for directory in (paths.models, paths.models.parent):
         directory.chmod(0o755)
     for found in paths.models.glob("*.gguf"):
-        found.chmod(0o644)
+        if not found.is_symlink() and (found.stat().st_mode & 0o777) != 0o644:
+            found.chmod(0o644)
     if host.link(folder, paths.current):
         changed.append("engine")
     paths.etc.mkdir(parents=True, exist_ok=True)

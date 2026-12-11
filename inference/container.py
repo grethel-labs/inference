@@ -25,9 +25,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from inference import certs, control, discovery, files, keys, malware, manage, render, screen, table, templates
+from inference import artifacts, certs, control, discovery, files, keys, malware, manage, memory, render, screen, table, templates
 from inference.api import Api
-from inference.config import ARCHES, BACKENDS, SHA256, Config, Engine, Invalid, parse
+from inference.config import ARCHES, BACKENDS, KV_TYPES, LAZY_MODES, LOAD_MODES, SHA256, Config, Engine, Invalid, parse
 from inference.render import ContainerPaths
 
 PORT = 9444
@@ -73,6 +73,13 @@ class Settings:
     malware_scan: bool | None = None  # INFERENCE_MALWARE_SCAN; None: as a mounted configuration says
     hub_catalog: tuple[discovery.Source, ...] = ()
     hub_ruleset: Path | None = None
+    parallel: int | None = None
+    cache_type: str | None = None
+    embedding_placement: str | None = None
+    embedding_lazy: str | None = None
+    embedding_load_mode: str | None = None
+    memory_budget_mib: int | None = None
+    unified_memory: bool = False
     table: Path = table.TABLE  # the model table; another one for tests or an own list
 
 
@@ -83,6 +90,13 @@ def _number(env: dict[str, str], name: str, default: int | None, low: int, high:
     if not given.isdigit() or not low <= int(given) <= high:
         raise Invalid(f"{name} must be a number from {low} to {high}")
     return int(given)
+
+
+def _choice(env: dict[str, str], name: str, values: tuple[str, ...]) -> str | None:
+    given = env.get(name)
+    if given and given not in values:
+        raise Invalid(f"{name} must be one of {', '.join(values)}")
+    return given or None
 
 
 def _secret(env: dict[str, str], name: str) -> str | None:
@@ -158,6 +172,13 @@ def settings(env: dict[str, str]) -> Settings:
         malware_scan=None if scan == "" else scan == "on",
         hub_catalog=discovery.sources(_list(env, "INFERENCE_HUB_CATALOG")),
         hub_ruleset=Path(ruleset) if (ruleset := env.get("INFERENCE_HUB_RULESET")) else None,
+        parallel=_number(env, "INFERENCE_PARALLEL", None, 1, 512),
+        cache_type=_choice(env, "INFERENCE_CACHE_TYPE", KV_TYPES),
+        embedding_placement=_choice(env, "INFERENCE_EMBEDDING_PLACEMENT", ("auto", "cpu")),
+        embedding_lazy=_choice(env, "INFERENCE_EMBEDDING_LAZY", LAZY_MODES),
+        embedding_load_mode=_choice(env, "INFERENCE_EMBEDDING_LOAD_MODE", LOAD_MODES),
+        memory_budget_mib=_number(env, "INFERENCE_MEMORY_BUDGET_MIB", None, 1, 2**30),
+        unified_memory=_choice(env, "INFERENCE_UNIFIED_MEMORY", ("0", "1")) == "1",
         table=Path(env.get("INFERENCE_TABLE") or table.TABLE),
     )
 
@@ -169,6 +190,22 @@ def engine_of(paths: ContainerPaths) -> dict[str, str]:
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"this image has no engine: {paths.engine_info}") from exc
     return {k: str(found[k]) for k in ("name", "build", "backend", "arch", "sha256")}
+
+
+def selected_model(given: Settings, entry: dict[str, Any], default: bool = False) -> dict[str, Any]:
+    model = table.model(entry, default, given.context)
+    if given.parallel is not None:
+        model["options"]["parallel"] = given.parallel
+    if given.cache_type is not None:
+        model["options"].update({"cache-type-k": given.cache_type, "cache-type-v": given.cache_type})
+    if "embedding_table" in model or any(a["type"] == "ple" for a in model.get("artifacts", [])):
+        embedding = dict(model.get("embedding_table", {}))
+        for name, value in (("placement", given.embedding_placement), ("lazy_mode", given.embedding_lazy),
+                            ("load_mode", given.embedding_load_mode)):
+            if value is not None:
+                embedding[name] = value
+        model["embedding_table"] = embedding
+    return model
 
 
 def raw_config(given: Settings, engine: dict[str, str], models: dict[str, dict[str, Any]],
@@ -212,6 +249,8 @@ def raw_config(given: Settings, engine: dict[str, str], models: dict[str, dict[s
     scan = {"malware_scan": "on"} if given.malware_scan else {}
     return {
         **scan,
+        **({"memory_budget_mib": given.memory_budget_mib} if given.memory_budget_mib is not None else {}),
+        **({"unified_memory": True} if given.unified_memory else {}),
         "service": "inference",
         "environment": "container",
         "engine": engine,
@@ -224,7 +263,7 @@ def raw_config(given: Settings, engine: dict[str, str], models: dict[str, dict[s
         "models_max": given.models_max,
         "defaults": {} if given.threads is None else {"threads": given.threads},
         "models": [
-            table.model(models[name], default=(i == 0), context=given.context)
+            selected_model(given, models[name], default=(i == 0))
             for i, name in enumerate(wanted)
         ],
     }
@@ -304,6 +343,7 @@ class Supervisor:
         self.serving = False
         self.signed = -60.0  # when it was last looked whether freshclam is due (monotonic)
         self.signing: threading.Thread | None = None
+        self.estimates: dict[str, dict[str, Any]] = {}
         self.loaded_keys = b""  # the keys llama-server was started with
 
     # -- preparing ---------------------------------------------------------------
@@ -315,9 +355,8 @@ class Supervisor:
             folder.mkdir(parents=True, exist_ok=True)
         paths.etc.chmod(0o700)
         checks = screen.Screen(paths.models, scanner_of(config, paths))
-        for model in config.models:
-            for file in model.files():
-                checks.admit(file, paths.model_file(file.sha256), model.accept_template)
+        _, estimates = artifacts.prepare(config, paths, checks)
+        self.estimates = estimates
         templates.install({m.template for m in config.models}, paths.etc / "templates")
         if keys.OWN not in keys.read(paths.keys):
             keys.add(paths.keys, keys.OWN)
@@ -424,7 +463,7 @@ class Supervisor:
             self.prepare(given, config)
             self.start(given, config)
             self.verify(given, config)
-        except (Unhealthy, RuntimeError, OSError) as exc:
+        except (RuntimeError, ValueError, OSError) as exc:
             self.stop()
             reason = str(exc) or type(exc).__name__
             same = last is not None and _content(last) == _content(config)
@@ -436,19 +475,19 @@ class Supervisor:
                 raise Unhealthy(reason + hint) from exc
             files.say(f"not healthy with the new configuration ({reason}); going back to the last one that was")
             old = parse({**last.source, "engine": config.source["engine"]})
-            self.prepare(given, old)
-            self.start(given, old)
             try:
+                self.prepare(given, old)
+                self.start(given, old)
                 self.verify(given, old)
-            except Unhealthy as again:
+            except (RuntimeError, ValueError, OSError) as again:
                 self.stop()
                 self.note(result="failed", reason=f"{reason}; the previous configuration: {again}", **wanted)
                 raise
-            self.note(result="rolled_back", reason=reason, wanted=wanted["models"], **manage.describe(old))
+            self.note(result="rolled_back", reason=reason, wanted=wanted["models"], estimated_memory=self.estimates, **manage.describe(old))
             return old
         files.write(self.paths.applied, config.canonical(), 0o644)
         removed = manage.prune(config, self.paths) if given.prune else []
-        self.note(result="running", removed=removed, **wanted)
+        self.note(result="running", removed=removed, estimated_memory=self.estimates, **wanted)
         return config
 
     def control(self, given: Settings, config: Config) -> control.ControlServer | None:
@@ -461,7 +500,10 @@ class Supervisor:
 
         gpu = config.engine.backend == "vulkan" and gpu_visible()
         own = control.Control(self.paths, table.load(given.table), given.models, gpu, given.config_file is not None,
-                              changed, scanner_of(config, self.paths), given.hub_catalog, given.hub_ruleset)  # fmt: skip
+                              changed, scanner_of(config, self.paths), given.hub_catalog, given.hub_ruleset,
+                              backend=config.engine.backend,
+                              configuration=lambda entry: selected_model(given, entry), budget=config.memory_budget_mib,
+                              unified=config.unified_memory)  # fmt: skip
         store = self.tls()
         def clients() -> list[str]:
             return [v for name, v in keys.read(self.paths.keys).items() if name != keys.OWN]
@@ -547,6 +589,8 @@ class Supervisor:
                         return 1
                     self.serving = True
                     files.say(f"serving {', '.join(m.id for m in running.models)} on port {running.port}")
+            if controls is not None:
+                controls.control.remove_unused(running)
             self.signatures(running)
             # A command in another container (it cannot signal this process) added or
             # revoked a key: llama-server reads them at its start only.
@@ -629,7 +673,8 @@ def status(config: Config, args: argparse.Namespace) -> dict[str, Any]:
         last = json.loads(paths.status.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         last = {"result": "not started"}
-    found: dict[str, Any] = {"result": "observed", "observed": True, "last_start": last}
+    found: dict[str, Any] = {"result": "observed", "observed": True, "last_start": last,
+                             "observed_memory": memory.observed()}  # fmt: skip
     store = paths.given if paths.given.cert.exists() else paths.tls
     found["certificate"] = (
         {"kind": "provided", "certificate_days_left": certs.days_left(store.cert)}
@@ -654,12 +699,7 @@ def fetch(config: Config, args: argparse.Namespace) -> dict[str, Any]:
     if scanner is not None and scanner.due(starting=True):
         update_signatures(scanner, paths, dict(os.environ))
     checks = screen.Screen(paths.models, scanner)
-    got = [
-        file.url.rsplit("/", 1)[-1]
-        for model in config.models
-        for file in model.files()
-        if checks.admit(file, paths.model_file(file.sha256), model.accept_template)
-    ]
+    got, _ = artifacts.prepare(config, paths, checks)
     return {"result": "fetched", "downloaded": got}
 
 

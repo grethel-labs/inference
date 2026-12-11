@@ -27,8 +27,10 @@ llama.cpp. docs/model-files.md says more.
 from __future__ import annotations
 
 import json
+import fcntl
 import os
 import re
+import stat
 import time
 import urllib.error
 import urllib.parse
@@ -209,10 +211,22 @@ class Screen:
         found[sha] = {"version": VERSION, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **result}
         files.write(self.record, json.dumps(found, indent=1, sort_keys=True) + "\n", 0o644)
 
+    @staticmethod
+    def _identity(path: Path) -> list[int]:
+        found = path.lstat()
+        if not stat.S_ISREG(found.st_mode):
+            raise Refused(f"{path.name}: expected a regular managed file")
+        return [found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns]
+
     def _checked(self, file: File, target: Path) -> dict[str, Any] | None:
-        """The record of a file these checks admitted, if it is still there."""
+        """Reuse a verification only for the same unchanged regular file."""
+        try:
+            identity = self._identity(target)
+        except FileNotFoundError:
+            return None
         entry = self.results().get(file.sha256, {})
-        ok = target.exists() and entry.get("result") == "passed" and entry.get("version") == VERSION
+        ok = (identity[2] == file.size and entry.get("identity") == identity
+              and entry.get("result") == "passed" and entry.get("version") == VERSION)
         return entry if ok else None
 
     def passed(self, file: File, target: Path) -> bool:
@@ -239,11 +253,19 @@ class Screen:
         """Make `target` the checked file. Returns whether it was downloaded now. Raises
         `Refused` (and keeps nothing of the file) if a check fails.
         """
-        accept = list(accept)
-        if self.passed(file, target):
-            return False
+        self.models.mkdir(parents=True, exist_ok=True)
+        with (self.models / ".screening.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return self._admit(file, target, list(accept))
+
+    def _admit(self, file: File, target: Path, accept: list[str]) -> bool:
         before = self._checked(file, target)
-        if before is not None:  # admitted before the scan was turned on: only the scan is missing
+        if before is not None:
+            reported = before.get("after", {}).get("templates", {})
+            if any(t["flags"] and t["sha256"] not in accept for t in reported.values()):
+                raise Refused(f"{file.url}: a flagged chat template was not accepted for this model")
+            if self.scanner is None or (before.get("clamav") or {}).get("result") in ("clean", "not_scanned"):
+                return False
             return self._scan_admitted(file, target, before)
         if self.scanner is not None and file.size <= malware.MAX_FILE and (why := self.scanner.problem()):
             reason = f"{file.url}: not downloaded: the ClamAV scan is on, and {why}"
@@ -284,7 +306,7 @@ class Screen:
             raise
         os.replace(held, target)
         held.with_name(held.name + ".verified").unlink(missing_ok=True)
-        self._note(file.sha256, result="passed", url=file.url, **report)
+        self._note(file.sha256, result="passed", url=file.url, identity=self._identity(target), **report)
         scanned = f"; {_said(report['clamav'])}" if "clamav" in report else ""
         files.say(f"{target.name}: checked (GGUF layout, padding, templates, SHA-256) and admitted{scanned}")
         return downloaded

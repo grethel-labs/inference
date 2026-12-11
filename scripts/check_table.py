@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from inference import table  # noqa: E402
+from inference.config import parse_model  # noqa: E402
 
 
 def get(url: str) -> urllib.request.Request:
@@ -31,17 +32,18 @@ def main() -> int:
     parser.add_argument("--metadata-only", action="store_true", help="ask the source for size and checksum, download nothing")
     args = parser.parse_args()
     failed = 0
+    checked: dict[str, tuple[int, str]] = {}
     for entry in table.load().values():
         if args.only and entry["id"] != args.only:
             continue
         with urllib.request.urlopen(get(f"{table.SOURCE}/api/models/{entry['repository']}"), timeout=60) as answer:  # noqa: S310
             licence = (json.load(answer).get("cardData") or {}).get("license")
-        files = [(entry["file"], entry["size"], entry["sha256"])]
-        if "draft" in entry:
-            files.append((entry["draft"]["file"], entry["draft"]["size"], entry["draft"]["sha256"]))
-        for name, size, checksum in files:
-            url = table.url(entry["repository"], entry["revision"], name)
-            if args.metadata_only:
+        for file in parse_model(table.model(entry), table.SOURCE).files():
+            name, size, checksum = file.name, file.size, file.sha256
+            url = file.url
+            if url in checked:
+                found = checked[url]
+            elif args.metadata_only:
                 request = get(url)
                 request.add_header("range", "bytes=0-0")
                 with urllib.request.build_opener(NoRedirect).open(request, timeout=60) as answer:
@@ -53,6 +55,7 @@ def main() -> int:
                         digest.update(block)
                         length += len(block)
                 found = (length, digest.hexdigest())
+            checked[url] = found
             ok = found == (size, checksum) and licence == entry["license"]
             failed += not ok
             print(f"{'ok  ' if ok else 'FAIL'} {entry['id']}: {name} {found[0]} bytes, sha256 {found[1]}, licence {licence}", flush=True)
