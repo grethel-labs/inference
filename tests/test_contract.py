@@ -4,7 +4,7 @@ Everything other programs rely on is read from the code and compared with
 `tests/contract.json`:
 
 - something pinned that is gone or changed fails: within a major version it may not be
-  removed or renamed; it is deprecated first (CHANGELOG.md, "Deprecated");
+  removed or renamed; it is deprecated first (release notes, "Deprecated");
 - something new that is not pinned fails too, so that each addition to the interface
   is a decision: add it to docs/interfaces.md and run
 

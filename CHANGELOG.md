@@ -1,5 +1,11 @@
 # Changelog
 
+Releases are published by `.github/workflows/release.yml` on every merge to `main` that
+calls for one; the notes of each [GitHub release](https://github.com/grethel-labs/inference/releases) are the changelog from
+then on, written from the Conventional Commit titles of the merged pull requests
+([rules](https://github.com/grethel-labs/.github/blob/main/actions/README.md)). This file
+keeps the history before that.
+
 Versions follow [docs/releasing.md](docs/releasing.md). From 1.0.0 on, what
 [docs/interfaces.md](docs/interfaces.md) names stays compatible within a major version;
 a deprecation is listed under **Deprecated**, a removal (only in a major version) under
