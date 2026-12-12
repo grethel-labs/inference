@@ -41,7 +41,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: plan
-        uses: grethel-labs/.github/actions/release-plan@8a1a7bc11f0a85809f662ab9bcc675a03e08f33f # v1
+        uses: grethel-labs/.github/actions/release-plan@83101af701bfceec136f5d0283677486af32466d # v1
 
   build:
     name: Build ${{ matrix.variant }}
@@ -284,7 +284,7 @@ jobs:
           NOTES
           } > "$RUNNER_TEMP/notes.md"
       - name: GitHub release (the files signed with Sigstore) and the major tag
-        uses: grethel-labs/.github/actions/release-publish@8a1a7bc11f0a85809f662ab9bcc675a03e08f33f # v1
+        uses: grethel-labs/.github/actions/release-publish@83101af701bfceec136f5d0283677486af32466d # v1
         with:
           version: ${{ needs.plan.outputs.version }}
           tag: ${{ needs.plan.outputs.tag }}
