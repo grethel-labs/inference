@@ -338,8 +338,9 @@ part of the interface.
 a template, a request) may arrive in any release when it closes a hole; the changelog
 says what changed and what to do.
 
-**Deprecation.** Something stable is deprecated before it is removed: the changelog's
-section for that release lists it under **Deprecated**, with what replaces it, and
+**Deprecation.** Something stable is deprecated before it is removed: the notes of
+that release list it under **Deprecated**, with what replaces it (written in
+`docs/releases/X.Y.Z.md`, see [releasing.md](releasing.md)), and
 where possible the program says so too (a warning in the log or a `deprecated` field).
 It keeps working for the rest of that major version and is removed only in the next
 major version, whose changelog lists it under **Removed**.

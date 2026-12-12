@@ -22,5 +22,6 @@
 - Every GitHub action is pinned by commit; no `pull_request_target`.
 - Keep `README.md`, `docs/` (architecture, container, gateway, interfaces, measured,
   model files, operations, releasing), `SECURITY.md`, `integration/opstend/README.md` and
-  `CHANGELOG.md` in step. State what is built and
-  tried; announce nothing.
+  `docs/releases/X.Y.Z.md` (only for **Deprecated** and **Removed**) in step; the pull
+  request title is a Conventional Commit and decides the release (docs/releasing.md).
+  State what is built and tried; announce nothing.
