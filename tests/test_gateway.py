@@ -593,6 +593,7 @@ class Cloud(GatewayCase):
     def setUp(self) -> None:
         super().setUp()
         store = tls(self.b.data / "provider")
+        self.provider_pair = (store.cert, store.key)
         self.provider = servers.Fake(servers.Provider, store.cert, store.key)
         self.addCleanup(self.provider.close)
         self.ca = store.ca.read_text()
@@ -685,6 +686,20 @@ class Cloud(GatewayCase):
         self.assertIn("invalid x-api-key", found["error"]["message"])
         self.assertNotIn("sk-not-the-right-one", json.dumps(self.b.admin("GET", "/errors")[1]))
         self.assertTrue(self.b.admin("GET", "/errors")[1]["errors"])
+
+    def test_keys_never_follow_a_redirect(self) -> None:
+        other = servers.Fake(servers.Provider, *self.provider_pair)
+        self.addCleanup(other.close)
+        self.add("anthropic", "anthropic", self.base)
+        self.add("openai", "openai", self.base + "/v1")
+        self.assertEqual(self.b.chat("anthropic:claude-test-1")[0], 200)
+        self.provider.state["redirect"] = f"https://127.0.0.1:{other.port}"
+        for model in ("anthropic:claude-test-1", "openai:gpt-test"):
+            status, found = self.b.chat(model)
+            self.assertEqual((status, found["error"]["code"]), (502, "upstream_error"), model)
+        self.b.gateway.connections.live["openai"].invalidate_catalog()
+        self.assertNotIn("openai:gpt-test", self.b.ids())
+        self.assertEqual(other.seen, [])
 
     def test_an_allowlist_of_models(self) -> None:
         self.add("openai", "openai", self.base + "/v1", models=["gpt-test"])
