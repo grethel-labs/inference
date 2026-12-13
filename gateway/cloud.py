@@ -112,7 +112,7 @@ class Redirected(urllib.error.HTTPError):
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any,
-                         newurl: str) -> urllib.request.Request | None:  # fmt: skip
+                         newurl: str) -> urllib.request.Request | None:
         raise Redirected(req.full_url, code, "redirect not followed", headers, fp)
 
 

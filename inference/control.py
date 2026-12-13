@@ -452,7 +452,7 @@ class ControlServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address: tuple[str, int], control: Control, key: str, cert: Path, key_file: Path,
-                 more: Callable[[], list[str]] = list, authority: Path | None = None) -> None:  # fmt: skip
+                 more: Callable[[], list[str]] = list, authority: Path | None = None) -> None:
         super().__init__(address, Handler)
         self.control = control
         self.key = key
