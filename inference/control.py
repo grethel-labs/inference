@@ -356,11 +356,27 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the base class's name
         pass
 
+    body_read = False  # whether the request's body was taken off the connection
+
+    def parse_request(self) -> bool:
+        self.body_read = False  # a connection serves several requests
+        return super().parse_request()
+
+    def _body_left(self) -> bool:
+        """Whether the request came with a body that is still on the connection. Such a
+        connection is closed after the answer: what is left would otherwise be read as the
+        next request."""
+        if self.body_read:
+            return False
+        return "transfer-encoding" in self.headers or self.headers.get("content-length", "0").strip() not in ("", "0")
+
     def _send(self, status: int, body: Any) -> None:
         data = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(data)))
+        if self._body_left():
+            self.send_header("connection", "close")  # also sets close_connection
         self.end_headers()
         self.wfile.write(data)
 
@@ -387,13 +403,13 @@ class Handler(BaseHTTPRequestHandler):
         # The body is read first, so that a refusal reaches the client before the
         # connection closes; its size is bounded before anything is read.
         given_size = self.headers.get("content-length") or "0"
-        if not given_size.isdigit() or int(given_size) > BODY_MAX:
-            self.close_connection = True
-            self._send(400 if not given_size.isdigit() else 413,
-                       {"error": f"content-length: the size of a JSON body of at most {BODY_MAX} bytes"})  # fmt: skip
+        if "transfer-encoding" in self.headers or not given_size.isdigit() or int(given_size) > BODY_MAX:
+            self._send(413 if given_size.isdigit() and int(given_size) > BODY_MAX else 400,
+                       {"error": f"content-length: the size of a JSON body of at most {BODY_MAX} bytes, not in chunks"})
             return
         size = int(given_size)
         raw = self.rfile.read(size) if size else b""
+        self.body_read = True
         if not self._allowed():
             return
         try:
@@ -436,21 +452,34 @@ class ControlServer(ThreadingHTTPServer):
         self.control = control
         self.key = key
         self.more = more  # further keys that may manage models, read at each request
+        self.context = self._context(cert, key_file)
+
+    @staticmethod
+    def _context(cert: Path, key_file: Path) -> ssl.SSLContext:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(str(cert), str(key_file))
-        self.socket = context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
+        return context
+
+    def get_request(self) -> tuple[ssl.SSLSocket, Any]:
+        """Each connection is wrapped with the context of the moment, so that a renewed
+        certificate applies to new connections. The handshake runs in the connection's
+        own thread, at its first read."""
+        plain, address = self.socket.accept()
+        try:
+            return self.context.wrap_socket(plain, server_side=True, do_handshake_on_connect=False), address
+        except OSError:
+            plain.close()
+            raise
 
     def server_close(self) -> None:
         self.control.discovery.stop()
         super().server_close()
 
     def renew(self, cert: Path, key_file: Path) -> None:
-        """Take a renewed certificate for new connections."""
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(str(cert), str(key_file))
-        self.socket.context = context  # type: ignore[attr-defined]
+        """Take a renewed certificate for new connections; those already open keep theirs.
+        A pair that does not load raises before anything is replaced."""
+        self.context = self._context(cert, key_file)
 
 
 def start(server: ControlServer) -> threading.Thread:
