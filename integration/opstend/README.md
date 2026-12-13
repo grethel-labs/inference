@@ -117,7 +117,9 @@ images pinned by tag and digest (`opstend-inference-gateway*.yaml`).
   generated secrets: `api_key` (clients), `admin_password` (management page and API),
   `secret_key` (encrypts cloud keys), `engine_key` (between gateway and engine).
 - **Actions:** `connection` prints `{"api", "url", "ca_pem", "models"}` as above, with
-  ids such as `local:qwen3.5-4b` and `codex:gpt-…`; `sign-in-status`; `sign-in-codex`,
+  ids such as `local:qwen3.5-4b` and `codex:gpt-…`; while no model is ready (the engine
+  still starts or downloads, nothing signed in) it still prints address and authority,
+  with `models: []` and a `note` that says what to do; `sign-in-status`; `sign-in-codex`,
   `-gemini`, `-ollama`; `sign-out-…`; `client-key-add` and `client-key-revoke` (below).
   Gemini's sign-in needs a code typed back: on the management page at
   `https://ADDRESS:9445/ui/`.

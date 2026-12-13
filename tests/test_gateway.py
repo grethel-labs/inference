@@ -428,9 +428,11 @@ class Keys(GatewayCase):
         status, found = self.b.chat("codex:--dangerously-bypass-approvals-and-sandbox")
         self.assertEqual((status, found["error"]["code"]), (400, "invalid_model"))
 
-    def test_the_connection_waits_for_a_model(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "no model yet"):
-            cli.connection(self.b.s, cli.Client(self.b.s))
+    def test_the_connection_without_a_model_still_names_address_and_authority(self) -> None:
+        found = cli.connection(self.b.s, cli.Client(self.b.s))
+        self.assertEqual((found["api"], found["url"], found["models"]), ("openai", f"https://192.0.2.10:{self.b.s.port}/v1", []))
+        self.assertEqual(found["ca_pem"], self.b.ca.read_text())
+        self.assertIn("no model yet", found["note"])
 
 
 # -- local -------------------------------------------------------------------------------------

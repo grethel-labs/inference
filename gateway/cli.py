@@ -105,22 +105,21 @@ class Client:
         raise RuntimeError(f"the gateway's server does not answer ({failure}); is the service running?")
 
 
+NO_MODEL_YET = ("no model yet: the engine has none loaded or reachable, no subscription is signed in and no "
+                "cloud connection is added. Sign in (actions \"Sign in: …\") or add a connection on the "
+                "management page, then try again.")  # fmt: skip
+
+
 def connection(s: config.Settings, client: Client) -> dict[str, Any]:
     """What the ai-model contract of OpsTend asks for, with the models of every class.
-    Fails while there is no model at all, with the reason, so that the person sees what
-    to do.
+    Address and authority are given even while there is no model at all (an engine that
+    still starts or downloads): the list is then empty and `note` says what to do.
     """
     models = client.call("/admin/v1/models?scope=cloud", timeout=120).get("models", [])
-    if not models:
-        raise RuntimeError(
-            "no model yet: the engine has none loaded or reachable, no subscription is signed in and no "
-            "cloud connection is added. Sign in (actions \"Sign in: …\") or add a connection on the "
-            "management page, then try again."
-        )
     url = f"https://{s.names[0]}:{s.port}/v1"
     if ":" in s.names[0]:
         url = f"https://[{s.names[0]}]:{s.port}/v1"
-    return {
+    found: dict[str, Any] = {
         "api": "openai",
         "url": url,
         "ca_pem": (s.tls / "ca.crt").read_text(),
@@ -129,6 +128,9 @@ def connection(s: config.Settings, client: Client) -> dict[str, Any]:
                                                            if m.get("alias") else {})}
                    for m in models if m.get("visible", True)],
     }
+    if not models:
+        found["note"] = NO_MODEL_YET
+    return found
 
 
 def emergency(args: argparse.Namespace, client: Client) -> Any:

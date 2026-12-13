@@ -197,7 +197,8 @@ not part of the interface.
 `connect` and the gateway's `connection` print the object a client needs:
 `{"api": "openai", "url", "ca_pem", "models": [{"id", "context_tokens", "tools",
 "default"}]}`, from `connect` also `client` and `api_key`, from the gateway also each
-model's `class`.
+model's `class`. While the gateway has no model ready, `connection` still succeeds with
+`url` and `ca_pem`, an empty `models` list and a `note` that says what to do.
 
 ## Configuration file of a host
 
