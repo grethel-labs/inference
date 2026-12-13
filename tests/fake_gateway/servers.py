@@ -96,6 +96,8 @@ class Engine(Base):
                 "refused": {"evil": {"state": "failed", "error": "1 bytes after the end of the model data"}}})
         elif self.path == "/control/v1/templates":
             self.send(200, {"templates": [{"name": "chatml", "for": "any", "source": "here"}]})
+        elif self.path == "/control/v1/authority" and self.server.state.get("authority"):
+            self.send(200, {"ca_pem": self.server.state["authority"]})
         elif self.path == "/health":
             self.send(200, {"status": "ok"})
         else:

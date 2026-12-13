@@ -478,8 +478,9 @@ class Local(GatewayCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        store = tls(Path(self.tmp.name))
-        self.engine = servers.Fake(servers.Engine, store.cert, store.key)
+        self.store = tls(Path(self.tmp.name))
+        self.engine = servers.Fake(servers.Engine, self.store.cert, self.store.key)
+        self.engine.state["authority"] = self.store.ca.read_text()
         self.addCleanup(self.engine.close)
         self.env = {"GATEWAY_ENGINE_URL": f"https://localhost:{self.engine.port}",
                     "GATEWAY_ENGINE_CONTROL_PORT": str(self.engine.port),
@@ -553,21 +554,49 @@ class Local(GatewayCase):
         self.assertEqual(self.engine.state["hub"], {"repository": "owner/repo", "file": "m.gguf", "template": "chatml",
                                                        "id": "mine"})  # only the fields it knows  # fmt: skip
 
+    def restart_engine(self, store: certs.Store) -> None:
+        self.engine.close()
+        self.engine = servers.Fake(servers.Engine, store.cert, store.key)
+        if store.ca.exists():
+            self.engine.state["authority"] = store.ca.read_text()
+        self.addCleanup(self.engine.close)
+        self.b.gateway.engine.members[0].port = self.engine.port
+        self.b.gateway.engine.members[0]._state = None
+
     def test_the_engine_certificate_is_kept(self) -> None:
         self.b.ids()
         pinned = (self.b.s.state / "engine.pem").read_text()
         # The engine comes back with another certificate (its state was reset).
-        self.engine.close()
-        other = tls(Path(self.tmp.name) / "other")
-        self.engine = servers.Fake(servers.Engine, other.cert, other.key)
-        self.b.gateway.engine.members[0].port = self.engine.port
-        self.b.gateway.engine.members[0]._state = None
+        self.restart_engine(tls(Path(self.tmp.name) / "other"))
         status, found = self.b.chat("local:qwen3-0.6b")
         self.assertEqual((status, found["error"]["code"]), (502, "engine_untrusted"))
         self.assertEqual(self.b.ids(), [])
         self.assertEqual((self.b.s.state / "engine.pem").read_text(), pinned)
         self.assertEqual(self.b.admin("POST", "/engine/trust")[0], 200)
         self.assertEqual(self.b.chat("local:qwen3-0.6b")[0], 200)
+
+    def test_a_renewed_engine_certificate_is_trusted_by_its_authority(self) -> None:
+        self.assertEqual(self.b.chat("local:qwen3-0.6b")[0], 200)
+        self.assertEqual((self.b.s.state / "engine-ca.pem").read_text(), self.store.ca.read_text())
+        certs.ensure(self.store, ["127.0.0.1", "localhost"], renew=True)  # same authority, new key
+        self.restart_engine(self.store)
+        self.assertEqual(self.b.chat("local:qwen3-0.6b")[0], 200)
+        self.assertEqual((self.b.s.state / "engine.pem").read_text(), self.store.cert.read_text())
+
+    def test_a_certificate_near_its_end_is_not_replaced_by_any_other(self) -> None:
+        self.engine.state.pop("authority")  # an engine that does not name its authority
+        certs.issue(self.store, "IP:127.0.0.1,DNS:localhost", days=30)
+        self.restart_engine(self.store)
+        self.engine.state.pop("authority")
+        self.assertEqual(self.b.chat("local:qwen3-0.6b")[0], 200)
+        stranger = certs.Store(Path(self.tmp.name) / "stranger")
+        stranger.folder.mkdir()
+        certs.make_ca(stranger)
+        certs.issue(stranger, "IP:127.0.0.1,DNS:localhost")
+        self.restart_engine(stranger)
+        status, found = self.b.chat("local:qwen3-0.6b")
+        self.assertEqual((status, found["error"]["code"]), (502, "engine_untrusted"))
+        self.assertEqual((self.b.s.state / "engine.pem").read_text(), self.store.cert.read_text())
 
     def test_status_names_the_engine(self) -> None:
         found = self.b.admin("GET", "/status")[1]

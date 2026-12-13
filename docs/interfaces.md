@@ -62,6 +62,7 @@ answers 401 without it. Bodies are JSON of at most 64 KiB. Errors are
 | `DELETE /control/v1/models/{id}` | no longer offered, its files deleted |
 | `POST /control/v1/admission` | `{"repository", "revision", "files"}`: 202, the engine verifies the approved pinned artifact list in quarantine |
 | `GET /control/v1/templates` | the reviewed chat templates |
+| `GET /control/v1/authority` | `{"ca_pem": …}`: the authority that signs the engine's certificate; 404 when the certificate is provided without one |
 
 The `discovery` list, also carried through `GET /admin/v1/local/models`, is separate
 from the engine's model table. Each candidate has `registry`, `repository`, `reference`,

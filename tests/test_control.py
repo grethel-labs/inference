@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import socket
 import ssl
 import tempfile
@@ -26,7 +27,8 @@ class ControlCase(unittest.TestCase):
         certs.ensure(self.store, ["127.0.0.1"])
         paths = ContainerPaths(root / "state", root / "engine", root / "run")
         engine = control.Control(paths, {}, [], False, False, lambda: None)
-        self.server = control.ControlServer(("127.0.0.1", 0), engine, KEY, self.store.cert, self.store.key)
+        self.server = control.ControlServer(("127.0.0.1", 0), engine, KEY, self.store.cert, self.store.key,
+                                            authority=self.store.ca)
         self.thread = control.start(self.server)
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -63,6 +65,18 @@ class Framing(ControlCase):
     def test_a_request_without_a_body_keeps_the_connection(self) -> None:
         received = self.exchange(INNER + CLOSING)
         self.assertEqual(received.count(b"HTTP/1.1 200 "), 2, received)
+
+
+class Authority(ControlCase):
+    def test_the_authority_is_named_to_holders_of_the_key(self) -> None:
+        asked = b"GET /control/v1/authority HTTP/1.1\r\nhost: x\r\nconnection: close\r\n"
+        received = self.exchange(asked + f"authorization: Bearer {KEY}\r\n\r\n".encode())
+        head, _, body = received.partition(b"\r\n\r\n")
+        self.assertIn(b"HTTP/1.1 200 ", head)
+        self.assertEqual(json.loads(body), {"ca_pem": self.store.ca.read_text()})
+        self.assertIn(b"HTTP/1.1 401 ", self.exchange(asked + b"\r\n"))
+        self.server.authority = self.store.folder / "none.crt"  # a certificate provided without its authority
+        self.assertIn(b"HTTP/1.1 404 ", self.exchange(asked + f"authorization: Bearer {KEY}\r\n\r\n".encode()))
 
 
 class Renewal(ControlCase):

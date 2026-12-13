@@ -14,6 +14,9 @@ checked against the table's SHA-256 before it is used (`files.fetch`).
                                      "template"[, "id", "accept_template"]}, pinned first
     DELETE /control/v1/models/{id}   offer it no longer and delete its files
     GET    /control/v1/templates     the reviewed chat templates a model can be given
+    GET    /control/v1/authority     {"ca_pem": …}: the authority that signs the engine's
+                                     certificate, so that a client that pinned the
+                                     certificate takes the renewed ones (404 without one)
 
 Every file goes through inference/screen.py: checked before the download by range
 requests, downloaded into quarantine, checked whole, and only then put where the
@@ -396,6 +399,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, self.server.control.models())
         elif self.path == "/control/v1/templates":
             self._send(200, self.server.control.templates())
+        elif self.path == "/control/v1/authority":
+            self._send(*self.server.named_authority())
         else:
             self._send(404, {"error": "no such endpoint"})
 
@@ -447,11 +452,12 @@ class ControlServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address: tuple[str, int], control: Control, key: str, cert: Path, key_file: Path,
-                 more: Callable[[], list[str]] = list) -> None:  # fmt: skip
+                 more: Callable[[], list[str]] = list, authority: Path | None = None) -> None:  # fmt: skip
         super().__init__(address, Handler)
         self.control = control
         self.key = key
         self.more = more  # further keys that may manage models, read at each request
+        self.authority = authority  # the certificate of the authority that signs `cert`, if there is one
         self.context = self._context(cert, key_file)
 
     @staticmethod
@@ -471,6 +477,17 @@ class ControlServer(ThreadingHTTPServer):
         except OSError:
             plain.close()
             raise
+
+    def named_authority(self) -> tuple[int, dict[str, str]]:
+        """The authority's certificate, for a client that pinned the engine's certificate:
+        it takes renewed ones that this authority signed."""
+        try:
+            ca_pem = self.authority.read_text() if self.authority else ""
+        except OSError:
+            ca_pem = ""
+        if "-----BEGIN CERTIFICATE-----" not in ca_pem:
+            return 404, {"error": "this engine's certificate has no authority of its own here"}
+        return 200, {"ca_pem": ca_pem}
 
     def server_close(self) -> None:
         self.control.discovery.stop()

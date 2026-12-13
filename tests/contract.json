@@ -189,6 +189,7 @@
  ],
  "control_api": [
   "DELETE /control/v1/models/{id}",
+  "GET /control/v1/authority",
   "GET /control/v1/models",
   "GET /control/v1/templates",
   "POST /control/v1/admission",
