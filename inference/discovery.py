@@ -16,6 +16,7 @@ from inference.config import File, Invalid
 
 POLL_SECONDS = 900
 RETRY_SECONDS = 120
+FORCE_SECONDS = 30  # an explicit refresh does not read one source more often
 METADATA_MAX = 4 * 2**20
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
 REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
@@ -99,13 +100,20 @@ class Catalog:
         self.scanner = scanner
         self._data: dict[Source, dict[str, Any]] = {}
         self._due: dict[Source, float] = {}
+        self._last: dict[Source, float] = {}
         self._lock = threading.Lock()
         self._stopping = threading.Event()
 
-    def refresh(self) -> None:
+    def refresh(self, *, force: bool = False) -> None:
+        """Read every approved source that is due. `force` (an explicit request) ignores the
+        schedule, but a source is not read again within `FORCE_SECONDS`."""
         for source in self.approved:
-            if self._stopping.is_set() or time.monotonic() < self._due.get(source, 0):
+            now = time.monotonic()
+            if self._stopping.is_set():
                 continue
+            if now < self._due.get(source, 0) and not (force and now - self._last.get(source, -1e9) >= FORCE_SECONDS):
+                continue
+            self._last[source] = now
             try:
                 entry = PROVIDERS[source.registry](source)
             except RuntimeError as exc:
@@ -134,14 +142,34 @@ class Catalog:
     def stop(self) -> None:
         self._stopping.set()
 
-    def listed(self) -> list[dict[str, Any]]:
+    def listed(self, verification: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """The candidates. `verification` is the engine's last admission check: the candidate
+        of that repository and revision shows its outcome. `installable` stays false: whether
+        the runtime can use the set needs a reviewed manifest. A verified set may be added
+        through the Hub form, which pins, quarantines and checks it again."""
         with self._lock:
             snapshots = [(source, self._data.get(source, {"state": "pending"})) for source in self.approved]
-        return [{"registry": source.registry, "repository": source.repository, "reference": source.reference,
-                 **snapshot, "installable": False, "admission": "pending",
-                 "admission_reason": "Complete artifact set and engine compatibility await verification.",
-                 "artifacts": [self._artifact(f) for f in snapshot.get("artifacts", [])]}
-                for source, snapshot in snapshots]  # fmt: skip
+        found = []
+        for source, snapshot in snapshots:
+            admission, reason = self._admission(source, snapshot, verification or {})
+            found.append({"registry": source.registry, "repository": source.repository,
+                          "reference": source.reference, **snapshot, "installable": False,
+                          "admission": admission, "admission_reason": reason,
+                          "artifacts": [self._artifact(f) for f in snapshot.get("artifacts", [])]})  # fmt: skip
+        return found
+
+    @staticmethod
+    def _admission(source: Source, snapshot: dict[str, Any], verification: dict[str, Any]) -> tuple[str, str]:
+        revision = snapshot.get("revision")
+        if not revision or verification.get("revision") != revision or verification.get("repository") != source.repository:
+            return "pending", "Complete artifact set and engine compatibility await verification."
+        files = ", ".join(verification.get("files") or [])
+        if verification.get("state") == "checking":
+            return "checking", f"The engine is verifying {files} in quarantine."
+        if verification.get("artifacts_verified") is True:
+            return "verified", (f"Verified in quarantine: {files}. Adding the model checks the pins again; "
+                                "the runtime can still refuse a set it cannot load.")
+        return "blocked", "The last verification found problems or could not finish; see discovery_verification."
 
     def manifest(self, repository: str, revision: str, names: list[str]) -> list[File]:
         """Resolve only files named in a current, approved and pinned inventory."""

@@ -87,3 +87,25 @@ class Discovery(unittest.TestCase):
             self.assertFalse(candidate["installable"])
             self.assertEqual(candidate["artifacts"][0]["malware_scan"],
                              {"state": "incomplete_coverage", "scanner": "ClamAV"})
+
+
+class Refresh(unittest.TestCase):
+    def test_explicit_refresh_ignores_the_schedule_but_not_more_than_every_30_seconds(self) -> None:
+        approved = discovery.sources(["owner/model"])
+        calls: list[int] = []
+
+        def provider(_: discovery.Source) -> dict[str, object]:
+            calls.append(1)
+            return {"revision": "a" * 40, "artifacts": []}
+
+        with tempfile.TemporaryDirectory() as folder:
+            own = discovery.Catalog(approved, malware.Scanner(Path(folder)))
+            with patch.dict(discovery.PROVIDERS, {"huggingface": provider}):
+                own.refresh()
+                own.refresh()
+                self.assertEqual(len(calls), 1)  # not due yet
+                own.refresh(force=True)
+                self.assertEqual(len(calls), 1)  # forced too soon after the last read
+                own._last[approved[0]] -= discovery.FORCE_SECONDS + 1
+                own.refresh(force=True)
+                self.assertEqual(len(calls), 2)

@@ -158,4 +158,10 @@ class AdmissionTests(unittest.TestCase):
         self.assertTrue(result["discovery_verification"]["artifacts_verified"])
         self.assertFalse(result["discovery_verification"]["installable"])
         self.assertFalse(result["discovery"][0]["installable"])
+        # The candidate of that very revision shows the outcome; installable stays false.
+        self.assertEqual(result["discovery"][0]["admission"], "verified")
+        self.assertIn("weight.gguf", result["discovery"][0]["admission_reason"])
         self.assertEqual(result["models"], [])
+        # Another revision is not covered by it.
+        own.discovery._data[own.discovery.approved[0]]["revision"] = "b" * 40
+        self.assertEqual(own.models()["discovery"][0]["admission"], "pending")
