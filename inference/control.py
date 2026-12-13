@@ -178,8 +178,15 @@ class Control:
         refused = {i: d for i, d in downloads.items() if d.get("state") == "failed" and i not in entries}
         scan = self.screen.scanner.describe() if self.screen.scanner else {"enabled": False}
         return {"memory_mb": limit, "gpu": self.gpu, "fixed": self.fixed, "models": listed, "refused": refused,
-                "observed_memory": memory.observed(), "malware_scan": scan, "discovery": self.discovery.listed(),
+                "observed_memory": memory.observed(), "malware_scan": scan, "discovery": self.discovery.listed(self.verification),
                 "discovery_verification": self.verification}  # fmt: skip
+
+    def refresh_discovery(self) -> tuple[int, dict[str, Any]]:
+        """Read the approved registries now (each at most every 30 seconds), in the background."""
+        if not self.discovery.approved:
+            return 409, {"error": "no repository is approved: set INFERENCE_HUB_CATALOG"}
+        threading.Thread(target=self.discovery.refresh, kwargs={"force": True}, daemon=True).start()
+        return 202, {"state": "refreshing", "sources": len(self.discovery.approved)}
 
     def verify_discovered(self, given: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         if self.hub_ruleset is None:
@@ -402,6 +409,9 @@ class Handler(BaseHTTPRequestHandler):
             given = {}
         if not isinstance(given, dict):
             given = {}
+        if self.path == "/control/v1/discovery/refresh":
+            self._send(*self.server.control.refresh_discovery())
+            return
         if self.path == "/control/v1/admission":
             self._send(*self.server.control.verify_discovered(given))
             return

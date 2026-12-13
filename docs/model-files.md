@@ -286,6 +286,12 @@ pins, fetches missing files into quarantine, checks each GGUF and requires
 whole-file YARA-X coverage. It keeps the checked set in quarantine while engine
 compatibility and installability remain pending.
 
+The candidate of the verified repository and revision then shows `admission`
+`checking`, `verified` or `blocked`. `installable` stays false: a verified set can be added
+through the Hub form of `POST /control/v1/models`, which pins, quarantines and checks again,
+and the runtime may still refuse a set it cannot load. `POST /control/v1/discovery/refresh`
+reads the registries now.
+
 The engine image contains pinned YARA-X. Set `INFERENCE_HUB_RULESET` to a
 read-only JSON manifest with `version` (rule release identifier), `published` (UTC
 date), `sha256` (digest of the adjacent `rules.yar`) and optional `max_age_days`

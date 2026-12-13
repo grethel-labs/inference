@@ -60,12 +60,14 @@ answers 401 without it. Bodies are JSON of at most 64 KiB. Errors are
 | `GET /control/v1/models` | the model table: per model `downloaded`, `offered`, `fits`, `download` (progress), `checks`; `refused`; `malware_scan`; `discovery` |
 | `POST /control/v1/models` | `{"id": …}` of the table, or `{"repository", "revision", "file", "template"[, "id", "accept_template"]}` of Hugging Face: 202, the download runs |
 | `DELETE /control/v1/models/{id}` | no longer offered, its files deleted |
+| `POST /control/v1/discovery/refresh` | read the approved registries now (202; each source at most every 30 seconds; 409 when `INFERENCE_HUB_CATALOG` is empty) |
 | `POST /control/v1/admission` | `{"repository", "revision", "files"}`: 202, the engine verifies the approved pinned artifact list in quarantine |
 | `GET /control/v1/templates` | the reviewed chat templates |
 
 The `discovery` list, also carried through `GET /admin/v1/local/models`, is separate
 from the engine's model table. Each candidate has `registry`, `repository`, `reference`,
-`state` (`pending`, `fresh`, `stale`, `unavailable`), `installable`, `admission`,
+`state` (`pending`, `fresh`, `stale`, `unavailable`), `installable`, `admission`
+(`pending`, `checking`, `verified` or `blocked`, for the revision of the last `discovery_verification`),
 `admission_reason`, and `artifacts`. Successful refreshes add `checked_at`, `revision`,
 `publisher`, `license`, and `requirements`. Artifact records have `file`,
 `size_bytes`, `sha256`, `pin_state` and `malware_scan`. These pins describe the

@@ -192,6 +192,7 @@
   "GET /control/v1/models",
   "GET /control/v1/templates",
   "POST /control/v1/admission",
+  "POST /control/v1/discovery/refresh",
   "POST /control/v1/models"
  ],
  "artifact_types": [
