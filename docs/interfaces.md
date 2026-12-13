@@ -188,7 +188,7 @@ done, 1 failed (also unhealthy, or an upgrade that went back), 2 invalid configu
   `status`, `health`. `BACKEND` is `codex`, `gemini` or `ollama`.
   The emergency path: `emergency-status`, `emergency-provider NAME`,
   `emergency-provider-remove NAME`, `emergency-grant --alias A --to MODEL [--to MODEL]
-  [--redact] [--ask-first] [--limit NAME=NUMBER] NAME`, `emergency-revoke NAME`,
+  [--redact] [--ask-first] [--beyond-scope] [--limit NAME=NUMBER] NAME`, `emergency-revoke NAME`,
   `emergency-approve --alias A NAME`, `emergency-on`, `emergency-off`.
 
 `build-engine`, `build-scanner` and `build-tools` run while an image is built; they are

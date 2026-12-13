@@ -20,7 +20,7 @@ client-keys      the clients that have a key: name, scope, creation time; never 
 emergency-status      the emergency path: grants, approved providers, whether it is in use
 emergency-provider P  approve provider P (subscription or cloud connection) for emergencies
 emergency-provider-remove P   take that back
-emergency-grant --alias A --to MODEL [--to MODEL] [--redact] [--ask-first]
+emergency-grant --alias A --to MODEL [--to MODEL] [--redact] [--ask-first] [--beyond-scope]
                 [--limit NAME=NUMBER] NAME
                       while the engine is down, shareable requests of client NAME for the
                       local model or alias A may be answered by these models, in this order
@@ -107,7 +107,7 @@ class Client:
 
 NO_MODEL_YET = ("no model yet: the engine has none loaded or reachable, no subscription is signed in and no "
                 "cloud connection is added. Sign in (actions \"Sign in: …\") or add a connection on the "
-                "management page, then try again.")  # fmt: skip
+                "management page, then try again.")
 
 
 def connection(s: config.Settings, client: Client) -> dict[str, Any]:
@@ -161,7 +161,7 @@ def emergency(args: argparse.Namespace, client: Client) -> Any:
         limits[key] = int(value)
     return client.call("/admin/v1/emergency/grants", {
         "client": name, "alias": args.alias, "chain": args.to or [], "secrets": "redact" if args.redact else "refuse",
-        "ask_first": args.ask_first, "limits": limits})  # fmt: skip
+        "ask_first": args.ask_first, "beyond_scope": args.beyond_scope, "limits": limits})
 
 
 class Supervisor:
@@ -235,6 +235,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--to", action="append", help="emergency-grant: a provider's model; repeat for a chain")
     parser.add_argument("--redact", action="store_true", help="emergency-grant: remove recognised secrets instead of refusing")
     parser.add_argument("--ask-first", action="store_true", help="emergency-grant: wait for a person at every outage")
+    parser.add_argument("--beyond-scope", action="store_true",
+                        help="emergency-grant: let the client leave farther than its key's scope")
     parser.add_argument("--limit", action="append", help="emergency-grant: NAME=NUMBER, see docs/gateway.md")
     parser.add_argument("--arch", default=os.uname().machine, help="build-tools: amd64 or arm64")
     parser.add_argument("--opt", default="/opt/gateway", help="build-tools: where the tools go")

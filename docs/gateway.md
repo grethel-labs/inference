@@ -182,8 +182,9 @@ once. A grant with `--ask-first` answers 503 until a person approves the outage
 The engine counts as back after 6 good checks in a row, at least 2 minutes after the
 outage began, and a real short answer. Requests in flight finish.
 
-A grant is a decision of its own: it reaches a provider even for a key limited to
-`--scope local`, but never farther than `GATEWAY_KEY_SCOPE`. Subscriptions and cloud
+A grant keeps to the scope of the client's key: a key made with `--scope local` gets no
+grant to a provider unless the grant is made explicitly beyond it (`--beyond-scope`,
+`"beyond_scope": true`). Never farther than `GATEWAY_KEY_SCOPE`. Subscriptions and cloud
 accounts are used under their provider's terms, and the data is where the provider
 keeps it: that is your decision.
 
