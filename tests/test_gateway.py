@@ -82,6 +82,7 @@ class Running:
         self.gateway = Gateway(self.s)
         for backend in self.gateway.backends.values():
             backend.prepare()
+        self.ca = store.ca
         self.server = serve(self.gateway, str(store.cert), str(store.key))
         run_in_thread(self.server)
         context = ssl.create_default_context(cafile=str(store.ca))
@@ -433,6 +434,44 @@ class Keys(GatewayCase):
 
 
 # -- local -------------------------------------------------------------------------------------
+
+
+class Framing(GatewayCase):
+    """An answer given before the request's body was read must not leave that body on the
+    connection, where it would be taken for the next request."""
+
+    def exchange(self, head: str, body: bytes, after: bytes = b"") -> bytes:
+        context = ssl.create_default_context(cafile=str(self.b.ca))
+        context.check_hostname = False
+        with socket.create_connection(("127.0.0.1", self.b.s.port), timeout=10) as plain:
+            with context.wrap_socket(plain) as tls_socket:
+                tls_socket.sendall(f"{head}content-length: {len(body)}\r\n\r\n".encode() + body + after)
+                received = b""
+                tls_socket.settimeout(3)
+                try:
+                    while chunk := tls_socket.recv(65536):
+                        received += chunk
+                except (TimeoutError, ssl.SSLError, ConnectionError):
+                    pass
+        return received
+
+    def test_an_early_refusal_does_not_answer_the_body(self) -> None:
+        inner = b"GET /health HTTP/1.1\r\nhost: x\r\n\r\n"
+        for head in ("POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\nauthorization: Bearer wrong\r\n",
+                     "POST /admin/v1/clients HTTP/1.1\r\nhost: x\r\n",
+                     "POST /nowhere HTTP/1.1\r\nhost: x\r\n",
+                     "GET /health HTTP/1.1\r\nhost: x\r\n"):
+            received = self.exchange(head, inner)
+            self.assertEqual(received.count(b"HTTP/1.1 "), 1, (head, received))
+            self.assertIn(b"connection: close", received.lower(), head)
+
+    def test_a_body_that_was_read_keeps_the_connection(self) -> None:
+        body = json.dumps({"model": "codex"}).encode()
+        received = self.exchange(f"POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {KEY}\r\n",
+                                 body, b"GET /health HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
+        self.assertEqual(received.count(b"HTTP/1.1 "), 2, received)
+        self.assertIn(b"HTTP/1.1 400 ", received)
+        self.assertIn(b"HTTP/1.1 200 ", received)
 
 
 class Local(GatewayCase):
