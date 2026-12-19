@@ -134,15 +134,19 @@ class Engine(Base):
             if body["model"] not in models:
                 return self.send(400, {"error": {"message": "model not found"}})
             if body.get("stream"):
+                last = ""
+                if (body.get("stream_options") or {}).get("include_usage"):
+                    last = f'data: {json.dumps({"model": body["model"], "choices": [], "usage": {"total_tokens": 9}})}\n\n'
                 data = (f'data: {json.dumps({"model": body["model"], "choices": [{"delta": {"content": "hi"}}]})}\n\n'
-                        "data: [DONE]\n\n").encode()
+                        f"{last}data: [DONE]\n\n").encode()
                 return self.send(200, data, "text/event-stream")
             message: dict[str, Any] = {"role": "assistant", "content": f"local {body['model']}"}
             if body.get("tools"):
                 message["tool_calls"] = [{"id": "c1", "type": "function",
                                           "function": {"name": body["tools"][0]["function"]["name"], "arguments": "{}"}}]
             return self.send(200, {"id": "x", "object": "chat.completion", "model": body["model"],
-                                   "choices": [{"index": 0, "message": message, "finish_reason": "stop"}]})
+                                   "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                                   "usage": {"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": 7}})
         self.send(404, {"error": {"message": "not found"}})
 
 

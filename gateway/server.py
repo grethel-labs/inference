@@ -40,6 +40,7 @@ from gateway.cloud import PRESETS, Connections
 from gateway.common import CLASSES, ERRORS, GatewayError, Model, Relay, Source, chunks, log, within
 from gateway.emergency import Emergency
 from gateway.local import Engines
+from gateway.persons import ID, Person, Persons
 from gateway.discovery import RemoteSource
 from gateway.settings import Settings
 from gateway.subscription import KINDS, SLUG, Backend
@@ -66,6 +67,7 @@ class Gateway:
         self.backends: dict[str, Backend] = {name: KINDS[name](settings) for name in settings.backends}
         self.connections = Connections(settings)
         self.clients = Clients(settings)
+        self.persons = Persons(settings)
         self.catalog = Catalog(settings.state)
         self.limits: dict[str, dict[str, Any]] = {}  # source: the last limit it reported
         self.emergency = Emergency(self)
@@ -222,8 +224,16 @@ class Gateway:
     def stop(self) -> None:
         self._catalog_stopped.set()
         self.emergency.stop()
+        self.persons.flush()
         for source in self.sources():
             source.stop()
+
+
+def used(found: Any) -> int:
+    """The tokens an answer or the last event of a stream says it used (0 if it says nothing)."""
+    usage = found.get("usage") if isinstance(found, dict) else None
+    total = usage.get("total_tokens") if isinstance(usage, dict) else None
+    return total if isinstance(total, int) and total > 0 else 0
 
 
 def scope_of(query: dict[str, list[str]], default: str) -> str:
@@ -242,6 +252,7 @@ class Handler(BaseHTTPRequestHandler):
     sessions: dict[str, float]
     lock: threading.Lock
     client_name = ""  # the named client of the request being answered, for the log line
+    tokens = 0  # what the answer being sent used, as it says
 
     # -- plumbing --------------------------------------------------------------------
 
@@ -265,7 +276,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _fail(self, error: GatewayError) -> None:
-        self._send(error.status, error.body())
+        self._send(error.status, error.body(), {"retry-after": str(error.retry_after)} if error.retry_after else None)
 
     def _bearer(self) -> bytes:
         scheme, _, token = self.headers.get("authorization", "").partition(" ")
@@ -413,6 +424,7 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(answer, Relay):
             return self._relay(answer, resolved, said)
         answer["model"] = resolved
+        self.tokens = used(answer)
         if stream:
             data = chunks(answer)
             self._headers(200, "text/event-stream", len(data), said)
@@ -431,6 +443,7 @@ class Handler(BaseHTTPRequestHandler):
                     found = json.loads(data)
                     if isinstance(found, dict) and "model" in found:
                         found["model"] = model
+                        self.tokens = used(found)
                         data = json.dumps(found).encode()
                 except ValueError:
                     pass
@@ -443,6 +456,7 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         event = json.loads(line[6:])
                         event["model"] = model
+                        self.tokens = used(event) or self.tokens
                         line = f"data: {json.dumps(event)}\n".encode()
                     except ValueError:
                         pass
@@ -540,6 +554,27 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "DELETE" and (gone := re.fullmatch(r"/clients/([^/]+)", path)):
             found = g.clients.revoke(gone.group(1))
             g.emergency.revoke(gone.group(1))
+        elif (method, path) == ("GET", "/person-keys"):
+            found = g.persons.describe(query["person"][0] if query.get("person") else None)
+        elif (method, path) == ("POST", "/person-keys"):
+            found = g.persons.add(self._body())
+            log(f"gateway: audit person-key made person={found['person']} key={found['name']} id={found['id']}")
+            self._send(201, found)
+            return 201
+        elif method == "DELETE" and (path == "/person-keys" or path.startswith("/person-keys/")):
+            if path == "/person-keys":
+                person = (query.get("person") or [""])[0]
+                if not person:
+                    raise GatewayError(400, "DELETE /person-keys/ID switches one key off, DELETE /person-keys?person=USER "
+                                            "all keys of one person", "invalid_request")  # fmt: skip
+                found = {"revoked": g.persons.revoke_person(person)}
+                log(f"gateway: audit person-keys revoked person={person} n={found['revoked']}")
+            else:
+                ident = path[len("/person-keys/") :]
+                found_key = g.persons.revoke(ident) if ID.fullmatch(ident) else False
+                log(f"gateway: audit person-key revoked id={re.sub(r'[^a-z0-9_]', '?', ident)[:24]} found={found_key}")
+                self._headers(204, "application/json", None, {"content-length": "0"})
+                return 204
         elif (method, path) == ("GET", "/emergency"):
             found = g.emergency.describe(available=True)
         elif (method, path) == ("POST", "/emergency"):
@@ -598,6 +633,94 @@ class Handler(BaseHTTPRequestHandler):
         return 200
 
 
+OPEN_AI = ("/v1/models", "/models", "/v1/chat/completions", "/chat/completions")
+OFFER = "a person key opens GET /v1/models and POST /v1/chat/completions of the local models, nothing else"
+
+
+def clean(text: str) -> str:
+    """Text of a client for a log line: no way to start a line of one's own."""
+    return re.sub(r"[^A-Za-z0-9._:/@-]", "?", text)[:80]
+
+
+class PublicHandler(Handler):
+    """The public port: the model API for person keys, local models only.
+
+    Everything that is not that model API is "no such endpoint", the management API and the
+    page included. Whatever is wrong with a key is the same answer (401), so that the port
+    says nothing about which keys exist or did.
+    """
+
+    def _person(self) -> Person:
+        who = self.gateway.persons.identify(self._bearer())
+        if who is None:
+            raise GatewayError(401, "a valid API key is required (Authorization: Bearer KEY)", "invalid_api_key",
+                               "authentication_error")  # fmt: skip
+        return who
+
+    def _route(self, method: str) -> None:
+        started = time.monotonic()
+        self.tokens, self.client_name = 0, ""
+        parsed = urllib.parse.urlsplit(self.path)
+        path = urllib.parse.unquote(parsed.path)
+        who: Person | None = None
+        status = 0
+        try:
+            if path == "/health" and method == "GET":
+                self._send(200, {"status": "ok"})
+                status = 200
+            elif path in OPEN_AI:
+                who = self._person()
+                self.gateway.persons.admit(who)
+                status = self._public(method, path, who)
+            else:
+                raise GatewayError(404, f"no such endpoint: {method} {clean(path)}. {OFFER}", "not_found")
+        except GatewayError as exc:
+            status = exc.status
+            if status >= 500:
+                ERRORS.add(path, exc.message)
+            self._fail(exc)
+        except Exception as exc:  # noqa: BLE001 - the client gets an answer, the log the reason
+            status = 500
+            ERRORS.add(path, f"{type(exc).__name__}: {exc}")
+            log(f"gateway: {method} {clean(path)} failed: {type(exc).__name__}: {exc}")
+            self._fail(GatewayError(500, "the gateway failed; its log says why", "internal_error"))
+        finally:
+            if who is not None:
+                self.gateway.persons.spent(who, self.tokens)
+                log(f"gateway: audit person={who.person} key={who.name!r} model={self.client_name or '-'} "
+                    f"tokens={self.tokens} status={status} {method} {clean(path)} {time.monotonic() - started:.1f}s")
+            else:
+                log(f"gateway: public {method} {clean(path)} {status} {time.monotonic() - started:.1f}s")
+
+    def _public(self, method: str, path: str, who: Person) -> int:
+        g = self.gateway
+        if method == "GET" and path in ("/v1/models", "/models"):
+            self._send(200, {"object": "list", "scope": "local",
+                             "data": [m.listed() for m in g.models("local", with_aliases=True)]})  # fmt: skip
+            return 200
+        if method == "POST" and path in ("/v1/chat/completions", "/chat/completions"):
+            body = self._body()
+            model = body.get("model")
+            if not isinstance(model, str) or not model:
+                raise GatewayError(400, "name a model, as GET /v1/models lists them", "model_required")
+            self.client_name = clean(model)  # for the audit line until the model is known
+            if not isinstance(body.get("messages"), list) or not body["messages"]:
+                raise GatewayError(400, "messages must be a non-empty list", "messages_required")
+            source, slug, resolved = g.resolve(model)
+            self.client_name = clean(resolved)
+            if source.cls != "local":
+                raise GatewayError(403, f"a person key uses local models only; {clean(resolved)} is {source.cls}",
+                                   "model_not_allowed")  # fmt: skip
+            if body.get("stream"):  # the answer then says what it used, for the day's count
+                options = body.get("stream_options")
+                body["stream_options"] = {**(options if isinstance(options, dict) else {}), "include_usage": True}
+            answer = g.answer(source, slug, body, time.monotonic() + g.s.timeout)
+            said = {"x-model-resolved": resolved,
+                    **({"x-engine": answer.engine} if isinstance(answer, Relay) and answer.engine else {})}  # fmt: skip
+            return self._answer(answer, resolved, bool(body.get("stream")), said)
+        raise GatewayError(404, f"no such endpoint: {method} {clean(path)}. {OFFER}", "not_found")
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -611,6 +734,18 @@ def serve(gateway: Gateway, cert: str, key_file: str) -> Server:
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key_file)
     # The handshake happens in the request's thread, so a slow client holds up no other.
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    return server
+
+
+def serve_public(gateway: Gateway, cert: str, key_file: str) -> Server:
+    """The public port's HTTPS server (GATEWAY_PUBLIC_PORT), made as `serve` makes the other."""
+    assert gateway.s.public_port is not None
+    handler = type("BoundPublicHandler", (PublicHandler,), {"gateway": gateway, "sessions": {}, "lock": threading.Lock()})
+    server = Server((gateway.s.host, gateway.s.public_port), handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert, key_file)
     server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     return server
 

@@ -57,7 +57,7 @@ from gateway import settings as config
 from gateway import tools
 from gateway.clients import NAME as CLIENT_NAME
 from gateway.common import GatewayError, log
-from gateway.server import Gateway, run_in_thread, serve
+from gateway.server import Gateway, run_in_thread, serve, serve_public
 from gateway.subscription import Ollama
 from inference import certs
 from inference.config import Invalid
@@ -192,11 +192,15 @@ class Supervisor:
             except GatewayError as exc:
                 log(f"gateway: {exc.message}")
         server = serve(gateway, str(store.cert), str(store.key))
+        public = serve_public(gateway, str(store.cert), str(store.key)) if self.s.public_port else None
         gateway.emergency.start()
         gateway.start_catalog_refresh()
         signal.signal(signal.SIGTERM, lambda *_: self.stopping.set())
         signal.signal(signal.SIGINT, lambda *_: self.stopping.set())
         run_in_thread(server)
+        if public:
+            run_in_thread(public)
+            log(f"gateway: public port {self.s.host}:{self.s.public_port} (TLS): person keys, local models only")
         state = {b.name: ("installed" if b.installed() else "missing") for b in gateway.backends.values()}
         log(f"gateway: listening on {self.s.host}:{self.s.port} (TLS); backends: {state}")
         last = time.monotonic()
@@ -207,6 +211,8 @@ class Supervisor:
                     log("gateway: certificate renewed; restarting to use it")
                     break
         server.shutdown()
+        if public:
+            public.shutdown()
         gateway.stop()
         log("gateway: stopped")
         return 0

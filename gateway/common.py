@@ -50,6 +50,7 @@ class GatewayError(Exception):
         self.message = message
         self.code = code
         self.kind = kind or ("invalid_request_error" if 400 <= status < 500 else "server_error")
+        self.retry_after = 0  # seconds, for the header of a 429
 
     def body(self) -> dict[str, Any]:
         return {"error": {"message": self.message, "type": self.kind, "param": None, "code": self.code}}

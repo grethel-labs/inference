@@ -113,9 +113,16 @@ images pinned by tag and digest (`opstend-inference-gateway*.yaml`).
 
 - **Settings:** `names`, `local_model` (the engine's model at start; not called `model`,
   see below), `context`, `malware_scan` (the engine's ClamAV scan, as above),
-  `default_scope`, `key_scope`, `subscriptions`, and four
+  `default_scope`, `key_scope`, `subscriptions`, `person_rate` and `person_tokens_day`
+  (limits of the public port, below), and four
   generated secrets: `api_key` (clients), `admin_password` (management page and API),
   `secret_key` (encrypts cloud keys), `engine_key` (between gateway and engine).
+- **Public port:** the gateway declares a second port, 9447, `exposure: public` without a
+  hostname (nothing is published by itself) and sets `GATEWAY_PUBLIC_PORT=9447`. It takes
+  person keys only and serves local models only ([docs/gateway.md](../../docs/gateway.md#person-keys-and-the-public-port));
+  OpsTend makes and switches off those keys through `/admin/v1/person-keys` and publishes the
+  port on the entry (the entry speaks HTTPS to it, the gateway's own certificate). Still
+  exactly one LAN port, 9445. Not tried with a running OpsTend.
 - **Actions:** `connection` prints `{"api", "url", "ca_pem", "models"}` as above, with
   ids such as `local:qwen3.5-4b` and `codex:gpt-…`; `sign-in-status`; `sign-in-codex`,
   `-gemini`, `-ollama`; `sign-out-…`; `client-key-add` and `client-key-revoke` (below).
