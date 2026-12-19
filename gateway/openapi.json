@@ -558,6 +558,103 @@
       }
      }
     }
+   },
+   "PersonKeyRequest": {
+    "type": "object",
+    "required": [
+     "person",
+     "name"
+    ],
+    "additionalProperties": false,
+    "properties": {
+     "person": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$",
+      "description": "The Directory user name the key belongs to."
+     },
+     "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$",
+      "description": "A label, one per person."
+     }
+    }
+   },
+   "PersonKey": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "pattern": "^pk_[0-9a-f]{16}$"
+     },
+     "person": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "created": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "last_used": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     },
+     "requests_today": {
+      "type": "integer"
+     },
+     "tokens_today": {
+      "type": "integer"
+     }
+    }
+   },
+   "PersonKeyList": {
+    "type": "object",
+    "properties": {
+     "keys": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/PersonKey"
+      }
+     },
+     "error": {
+      "type": "string",
+      "description": "Present when the keys were made under another GATEWAY_SECRET_KEY."
+     }
+    }
+   },
+   "PersonKeyMade": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "person": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "key": {
+      "type": "string",
+      "description": "gwp_ and 256 random bits; in this answer only."
+     },
+     "created": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "PersonKeysRevoked": {
+    "type": "object",
+    "properties": {
+     "revoked": {
+      "type": "integer"
+     }
+    }
    }
   }
  },
@@ -2519,6 +2616,188 @@
       }
      }
     }
+   }
+  },
+  "/admin/v1/person-keys": {
+   "get": {
+    "summary": "The keys of people: id, person, name, times and today's use; never a key. ?person= limits it to one person",
+    "tags": [
+     "management"
+    ],
+    "parameters": [
+     {
+      "name": "person",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PersonKeyList"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   },
+   "post": {
+    "summary": "Make a key for a person (public port, local models only); the key is in this answer only",
+    "tags": [
+     "management"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PersonKeyRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Made",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PersonKeyMade"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Switch off every key of one person (?person=), at once",
+    "tags": [
+     "management"
+    ],
+    "parameters": [
+     {
+      "name": "person",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PersonKeysRevoked"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
+   }
+  },
+  "/admin/v1/person-keys/{id}": {
+   "delete": {
+    "summary": "Switch a person's key off, at once; an id that is not there is no error",
+    "tags": [
+     "management"
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^pk_[0-9a-f]{16}$"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Switched off"
+     },
+     "default": {
+      "description": "An error in OpenAI's form",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "admin": []
+     },
+     {
+      "session": []
+     }
+    ]
    }
   }
  }

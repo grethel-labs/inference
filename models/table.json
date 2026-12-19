@@ -187,6 +187,66 @@
         "run": "Inference with the Q8_0 embedding variant is untested"
       },
       "note": "The external embedding table shares physical memory with GPU allocations on UMA. Memory needs are estimates."
+    },
+    {
+      "id": "qwen4-35b-a3b-uncensored",
+      "name": "Qwen4 35B-A3B Uncensored, Q4_K_M (embedded Q5_0 n-gram table) + Q4_K_M MTP draft head",
+      "purpose": "chat",
+      "repository": "OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF",
+      "revision": "81a0b3d826fcfb27cdc3a04ee91df94218a451d7",
+      "file": "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf",
+      "size": 36007915296,
+      "sha256": "15de1f950864ffa55ab2dcfe1da06addb69cff87e83538afed2165024d329e05",
+      "quantization": "Q4_K_M",
+      "template": "qwen4",
+      "license": "apache-2.0",
+      "context": 262144,
+      "context_max": 1048576,
+      "needs": {
+        "memory_mb": 32768,
+        "gpu": true
+      },
+      "tools": true,
+      "draft": {
+        "file": "mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf",
+        "size": 1288913056,
+        "sha256": "81a51bab19ea053589b42350408b6b0d8248fb49ee410c2f8d028791db90a780"
+      },
+      "embedding_table": {
+        "placement": "cpu",
+        "lazy_mode": "on",
+        "load_mode": "mmap"
+      },
+      "options": {
+        "parallel": 1,
+        "n-gpu-layers": 999,
+        "kv-unified": false,
+        "cache-ram": 0,
+        "ctx-checkpoints": 0,
+        "flash-attn": "on",
+        "cache-type-k": "q8_0",
+        "cache-type-v": "q8_0",
+        "reasoning": "off",
+        "n-gpu-layers-draft": 999,
+        "spec-draft-n-max": 2
+      },
+      "memory_profile": "qwen4-35b-a3b",
+      "profiles": {
+        "fast": {
+          "context": 262144,
+          "draft": true
+        },
+        "long": {
+          "context": 1048576,
+          "draft": false
+        }
+      },
+      "checked": {
+        "download": "2026-12-19",
+        "verification": "Full size and SHA-256 matched the pinned revision for both files; added through POST /control/v1/models (pins read from the Hub again, quarantine, checks passed)",
+        "run": "2026-12-19: b13146 Vulkan on Radeon 8060S, 64 GiB container limit, one slot, through POST /control/v1/active: fast (MTP head as model-draft, spec-type draft-mtp, 262144 tokens) 49.5-70.7 tokens/s, first token 0.16-0.30 s; long (1048576 tokens, no draft) 44.4-47.5 tokens/s, first token 0.155 s; n-gram table on the CPU via override-tensor; correct German answer"
+      },
+      "note": "The n-gram embedding table (per_layer_token_embd.weight, Q5_0, 14.1 GB) is inside the main file and stays on the CPU, mapped and read lazily."
     }
   ]
 }

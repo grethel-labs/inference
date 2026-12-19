@@ -201,6 +201,19 @@
           "default": false,
           "title": "Required",
           "type": "boolean"
+        },
+        "trial": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trial",
+          "description": "The value in a sealed copy (a trial of an update); the value otherwise."
         }
       },
       "required": [
@@ -951,6 +964,19 @@
           "default": true,
           "title": "Backup",
           "type": "boolean"
+        },
+        "trial": {
+          "anyOf": [
+            {
+              "const": "empty"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trial",
+          "description": "empty: a sealed copy gets this volume empty instead of a copy of its data."
         }
       },
       "required": [

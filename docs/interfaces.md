@@ -12,6 +12,7 @@ on purpose.
 | --- | --- | --- | --- |
 | Model API of the engine | port 9444, HTTPS | OpenAI's Chat Completions, Models and Embeddings API; Anthropic's Messages API (both as llama.cpp's server implements them); Prometheus text format for `/metrics` | [Model API of the engine](#model-api-of-the-engine) |
 | Model API of the gateway | port 9445, HTTPS, `/v1/` | OpenAI's Chat Completions and Models API, OpenAI's error object | [gateway.md](gateway.md#the-model-api-the-clients-key) |
+| Public model API of the gateway | `GATEWAY_PUBLIC_PORT` (OpsTend adapters: 9447), HTTPS, `/v1/models` and `/v1/chat/completions` | As the model API, for person keys (`gwp_`) and local models only; 401 for any other key, 429 with `Retry-After` past the limits | [gateway.md](gateway.md#person-keys-and-the-public-port) |
 | Management API of the gateway | port 9445, `/admin/v1/` | OpenAPI 3.1 ([gateway/openapi.json](../gateway/openapi.json), served at `/admin/v1/openapi.json`) | [gateway.md](gateway.md#the-management-api-the-admin-password) |
 | Management page of the gateway | port 9445, `/ui/` | HTML with a Content Security Policy (W3C CSP Level 3), cookies per RFC 6265 with `SameSite=Strict` | [gateway.md](gateway.md#the-management-api-the-admin-password) |
 | Control API of the engine | `INFERENCE_CONTROL_PORT`, HTTPS | JSON over HTTP (RFC 8259, RFC 9110) | [Control API of the engine](#control-api-of-the-engine) |
@@ -57,16 +58,68 @@ answers 401 without it. Bodies are JSON of at most 64 KiB. Errors are
 
 | Route | |
 | --- | --- |
-| `GET /control/v1/models` | the model table: per model `downloaded`, `offered`, `fits`, `download` (progress), `checks`; `refused`; `malware_scan`; `discovery` |
-| `POST /control/v1/models` | `{"id": …}` of the table, or `{"repository", "revision", "file", "template"[, "id", "accept_template"]}` of Hugging Face: 202, the download runs |
-| `DELETE /control/v1/models/{id}` | no longer offered, its files deleted |
+| `GET /control/v1/models` | the model table: per model `downloaded`, `offered`, `fits`, `profiles`, `download` (progress), `checks`; `active`; `refused`; `malware_scan`; `discovery` |
+| `POST /control/v1/models` | `{"id": …}` of the table, or `{"repository", "revision", "file", "template"[, "id", "accept_template"]}` of Hugging Face: 202, the download runs; or a full table entry `{"entry": {…}}`: 202, downloaded and kept, nothing restarts |
+| `POST /control/v1/active` | `{"id", "profile"}`: llama-server restarts with only that model in that profile; 200 once it answers |
+| `DELETE /control/v1/models/{id}` | no longer offered, its files deleted; 409 for the active model |
+| `POST /control/v1/discovery/refresh` | read the approved registries now (202; each source at most every 30 seconds; 409 when `INFERENCE_HUB_CATALOG` is empty) |
 | `POST /control/v1/admission` | `{"repository", "revision", "files"}`: 202, the engine verifies the approved pinned artifact list in quarantine |
 | `GET /control/v1/templates` | the reviewed chat templates |
 | `GET /control/v1/authority` | `{"ca_pem": …}`: the authority that signs the engine's certificate; 404 when the certificate is provided without one |
 
+### Full entries and the active model
+
+OpsTend keeps the model table of an installation and hands an engine the entries it
+needs. `POST /control/v1/models` with `{"entry": {…}}` takes one entry in the schema of
+`models/table.json` (with `draft`, `artifacts`, `embedding_table`, `options` and
+`profiles`; `checked` and `needs` are filled in when missing). Every file's revision
+must be a full commit, and the engine reads size and SHA-256 of every file from the
+Hub's API again before anything else:
+
+| Answer | When |
+| --- | --- |
+| `202 {"id", "state": "downloading", "pinned"}` | the download into quarantine runs; the files are checked like any model |
+| `400` | not an entry of the schema, or a branch or tag instead of a commit |
+| `404` | the Hub does not know the repository, commit or file |
+| `409` | a pin differs from the Hub, or the id names another entry here |
+| `422 {"error", "profiles"}` | the model fits the memory in no profile |
+| `507` | the models volume cannot hold the files that are missing and 5 % more |
+
+Adding does not restart or unload anything. The model is kept on disk
+(`state/held.json`) but offered only once it is made active.
+
+Profiles: `fast` runs the entry's MTP draft head (`spec-type = draft-mtp`, the
+entry's `spec-draft-n-max`) with a context of 262,144 tokens; `long` runs without it,
+with the context up to `context_max`. An entry without `profiles` gets `fast` (only with
+a `draft`) and `long`. `GET /control/v1/models` gives per model `profiles: {name:
+{context, draft, memory_mb, fits[, problem]}}` and at the top `active: {id, profile}`
+(null until a model was made active). A profile fits when its estimate stays within
+`INFERENCE_MEMORY_BUDGET_MIB` and, with `INFERENCE_UNIFIED_MEMORY=1`, when the part that
+stays resident (without the embedding table that is mapped and read lazily) leaves the
+host 12 GiB of its available memory once the active model is unloaded.
+
+`POST /control/v1/active` with `{"id", "profile"}` renders the presets with only that
+model, marked to load at start, and restarts llama-server, not the container. The old
+model is unloaded first (the whole process group ends); never are two models loaded.
+
+| Answer | When |
+| --- | --- |
+| `200 {"id", "profile", "loaded_s"}` | the new model answers |
+| `400` | no such profile for this model, or the body is not `{"id", "profile"}` |
+| `404` | no such model here |
+| `409` | not downloaded and checked yet, another switch runs, or a mounted configuration decides |
+| `422 {"error", "stage": "fit"}` | it does not fit; refused before anything is unloaded |
+| `502 {"error", "stage", "restored"}` | it did not come up (`stage`: `files`, `start` or `answer`); the previous model is loaded again and `restored` says whether it answers |
+
+The choice is kept in `state/active.json`; when the container starts again, it wins over
+`INFERENCE_MODELS`, which is then only the first choice of a new installation. After a
+switch only the active model is offered; the previous one stays on disk (also with
+`INFERENCE_PRUNE=1`) until `DELETE /control/v1/models/{id}`.
+
 The `discovery` list, also carried through `GET /admin/v1/local/models`, is separate
 from the engine's model table. Each candidate has `registry`, `repository`, `reference`,
-`state` (`pending`, `fresh`, `stale`, `unavailable`), `installable`, `admission`,
+`state` (`pending`, `fresh`, `stale`, `unavailable`), `installable`, `admission`
+(`pending`, `checking`, `verified` or `blocked`, for the revision of the last `discovery_verification`),
 `admission_reason`, and `artifacts`. Successful refreshes add `checked_at`, `revision`,
 `publisher`, `license`, and `requirements`. Artifact records have `file`,
 `size_bytes`, `sha256`, `pin_state` and `malware_scan`. These pins describe the
@@ -98,6 +151,7 @@ The model API (`GET /v1/models`, `POST /v1/chat/completions`; `/models` and
 `/admin/v1/subscriptions/{backend}/sign-out`, `GET`/`POST /admin/v1/connections`,
 `GET /admin/v1/connections/presets`, `DELETE /admin/v1/connections/{id}`,
 `GET`/`POST /admin/v1/clients`, `DELETE /admin/v1/clients/{name}` (keys of named clients),
+`GET`/`POST /admin/v1/person-keys`, `DELETE /admin/v1/person-keys/{id}`, `DELETE /admin/v1/person-keys?person=` (keys of people, [gateway.md](gateway.md#person-keys-and-the-public-port)),
 `GET`/`POST /admin/v1/emergency`, `POST /admin/v1/emergency/providers`,
 `POST /admin/v1/emergency/grants`, `DELETE /admin/v1/emergency/grants/{name}`,
 `DELETE /admin/v1/emergency/grants/{name}/{alias}`, `POST /admin/v1/emergency/approve`
@@ -106,7 +160,7 @@ The model API (`GET /v1/models`, `POST /v1/chat/completions`; `/models` and
 
 Each route takes exactly one kind of credential: `/v1/` a client's key (the shared
 `GATEWAY_API_KEY`, or the key of a named client, [gateway.md](gateway.md#client-keys)), `/admin/v1/` the admin password (`GATEWAY_ADMIN_PASSWORD`) or the
-page's session; `GET /health`, `GET /admin/v1/openapi.json` and the session itself need
+page's session, the public port a person key alone; `GET /health`, `GET /admin/v1/openapi.json` and the session itself need
 none. The checks try every route of the OpenAPI document without a credential and with
 each wrong one.
 
@@ -118,6 +172,9 @@ with the HTTP status. The message says what to do; the `code` is stable:
 | `invalid_api_key`, `invalid_admin_password` | 401 | the credential is missing, wrong or (a client key) switched off; the words are the same for all |
 | `csrf` | 403 | a change through the page's session without the header `X-Gateway-UI: 1` |
 | `model_not_allowed` | 403 | the key's scope (at most `GATEWAY_KEY_SCOPE`) does not reach the model's class |
+| `rate_limited`, `tokens_exhausted` | 429 | a person key past its requests a minute or its tokens a day (public port); `Retry-After` says when |
+| `key_exists` | 409 | a person has a key of that name |
+| `invalid_person`, `too_many_keys` | 400 | a person that is not 1 to 64 letters, digits, `.`, `_`, `@` or `-`; 20 keys of one person, 5,000 in all |
 | `client_exists` | 409 | a client key of that name exists; switch it off first |
 | `invalid_name`, `too_many_clients` | 400 | a client name that is not 1 to 63 small letters, digits or `-`; 500 client keys exist |
 | `model_required`, `messages_required`, `invalid_model`, `invalid_scope`, `invalid_json`, `invalid_request` | 400 | the request is incomplete or malformed |
@@ -246,7 +303,20 @@ The names are stable; what llama.cpp does with a value belongs to its build.
 `INFERENCE_TLS_KEY_FILE`, `INFERENCE_PORT`, `INFERENCE_HOST`, `INFERENCE_GO_BACK`,
 `INFERENCE_PRUNE`, `INFERENCE_START_SECONDS`, `INFERENCE_VULKAN_DEVICES`,
 `INFERENCE_MALWARE_SCAN`, `INFERENCE_CONTROL_PORT`, `INFERENCE_CONTROL_CLIENTS` (`1`:
-clients' keys may use the control API too; default `0`).
+clients' keys may use the control API too; default `0`), `INFERENCE_TRIAL` (`1`: a
+trial of a copy, see below; default `0`).
+
+**Trial of a copy** (`INFERENCE_TRIAL=1`): what an orchestrator runs on a sealed copy of
+an engine before it updates the original. The start checks the configuration and the
+model table as usual (`INFERENCE_MODELS` must name models of the table), the
+certificate and keys, then starts llama-server with no model: `GET /health` answers and
+`GET /v1/models` gives an empty list. `state/active.json` and `INFERENCE_MODELS` are not
+loaded, and nothing is downloaded (no model, no ClamAV signatures, no registry). The
+control API reads (`GET /control/v1/models` with `"trial": true`); every writing route
+answers `409` with an error that says `trial`. Nothing in the state volume changes
+except `status.json` (`"result": "trial"`): no `applied.json`, no prune, no `active.json`
+or `held.json`. Keys and certificate are made only if the copy has none, as at any start.
+
 Table-driven configuration also accepts `INFERENCE_PARALLEL`, `INFERENCE_CACHE_TYPE`,
 `INFERENCE_EMBEDDING_PLACEMENT`, `INFERENCE_EMBEDDING_LAZY`, `INFERENCE_EMBEDDING_LOAD_MODE`,
 `INFERENCE_MEMORY_BUDGET_MIB` and `INFERENCE_UNIFIED_MEMORY`. The [container settings](container.md#configuration)
@@ -258,7 +328,8 @@ describe their values.
 `GATEWAY_ENGINE_URL`, `GATEWAY_ENGINE_KEY` or `GATEWAY_ENGINE_KEY_FILE`,
 `GATEWAY_ENGINE_CONTROL_PORT`, `GATEWAY_DEFAULT_SCOPE`, `GATEWAY_KEY_SCOPE`,
 `GATEWAY_BACKENDS`, `GATEWAY_TIMEOUT`, `GATEWAY_QUEUE`, `GATEWAY_PORT` (9445),
-`GATEWAY_HOST` (`0.0.0.0`), `GATEWAY_DATA` (`/data`). Further engines, as OpsTend names
+`GATEWAY_HOST` (`0.0.0.0`), `GATEWAY_DATA` (`/data`), `GATEWAY_PUBLIC_PORT` (off), `GATEWAY_PERSON_RATE` (30),
+`GATEWAY_PERSON_TOKENS_DAY` (2000000). Further engines, as OpsTend names
 them, for n = 1 to 99: `OPSTEND_AI_ENGINE_n_URL`, `_TOKEN`, `_CA_FILE`, `_NAME`,
 `_CONTROL_PORT`.
 
@@ -293,8 +364,8 @@ the action ids, the services' ports and volume paths.
 | Manifest (id) | Settings | Actions |
 | --- | --- | --- |
 | `adapter.yaml`, `adapter-vulkan.yaml` (`inference`, `inference-vulkan`) | `model`, `names`, `context`, `malware_scan`, `api_key` | `connection` |
-| `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `hub_catalog`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama`, `client-key-add`, `client-key-revoke`, `emergency-status`, `emergency-on`, `emergency-off` |
-| `inference-gateway-remote.yaml` (`inference-gateway-remote`) | `names`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key` | as above |
+| `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `hub_catalog`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `person_rate`, `person_tokens_day`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama`, `client-key-add`, `client-key-revoke`, `emergency-status`, `emergency-on`, `emergency-off` |
+| `inference-gateway-remote.yaml` (`inference-gateway-remote`) | `names`, `default_scope`, `key_scope`, `subscriptions`, `person_rate`, `person_tokens_day`, `api_key`, `admin_password`, `secret_key` | as above |
 | `inference-engine.yaml`, `inference-engine-vulkan.yaml` (`inference-engine`, `inference-engine-vulkan`) | `model`, `names`, `context`, `hub_catalog`, `malware_scan`, `gateway_models`, `api_key` | `connection`, `client-key-add`, `client-key-revoke` |
 
 The Vulkan manifests also expose `parallel`, `cache_type`, `embedding_placement`,

@@ -82,6 +82,12 @@ Things OpsTend has to handle that the manifest cannot say:
   `INFERENCE_GO_BACK=0`: a start that does not become healthy exits with code 1, so
   that OpsTend's own way back applies.
 - **An upgrade is a new image tag** on the same volumes; going back is the previous tag.
+- **A trial on a sealed copy loads no model.** The engine manifests declare it: the
+  setting `INFERENCE_TRIAL` has `trial: "1"` and the `models` volume `trial: empty`, so
+  OpsTend starts the copy with an empty model cache and the switch on. The copy then
+  checks its configuration, table, certificate, health and model list, and its control
+  API refuses every change (409). The fields need OpsTend with `trial` in its adapter
+  schema; the gateways have no model cache and do not declare it.
 
 ### Qwen4 and multi-file models
 
@@ -113,9 +119,16 @@ images pinned by tag and digest (`opstend-inference-gateway*.yaml`).
 
 - **Settings:** `names`, `local_model` (the engine's model at start; not called `model`,
   see below), `context`, `malware_scan` (the engine's ClamAV scan, as above),
-  `default_scope`, `key_scope`, `subscriptions`, and four
+  `default_scope`, `key_scope`, `subscriptions`, `person_rate` and `person_tokens_day`
+  (limits of the public port, below), and four
   generated secrets: `api_key` (clients), `admin_password` (management page and API),
   `secret_key` (encrypts cloud keys), `engine_key` (between gateway and engine).
+- **Public port:** the gateway declares a second port, 9447, `exposure: public` without a
+  hostname (nothing is published by itself) and sets `GATEWAY_PUBLIC_PORT=9447`. It takes
+  person keys only and serves local models only ([docs/gateway.md](../../docs/gateway.md#person-keys-and-the-public-port));
+  OpsTend makes and switches off those keys through `/admin/v1/person-keys` and publishes the
+  port on the entry (the entry speaks HTTPS to it, the gateway's own certificate). Still
+  exactly one LAN port, 9445. Not tried with a running OpsTend.
 - **Actions:** `connection` prints `{"api", "url", "ca_pem", "models"}` as above, with
   ids such as `local:qwen3.5-4b` and `codex:gpt-…`; while no model is ready (the engine
   still starts or downloads, nothing signed in) it still prints address and authority,

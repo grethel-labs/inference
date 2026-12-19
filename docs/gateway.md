@@ -297,6 +297,57 @@ for trusting a certificate anew; without it, the first. An engine reached with a
 key lets the gateway change its models only if the engine says so
 (`INFERENCE_CONTROL_CLIENTS=1`).
 
+## Person keys and the public port
+
+For people instead of applications: the owner of the fleet lets named people use the
+local models from outside (apps, coding tools, Home Assistant) through the public entry,
+each with a key of their own. Who may have one is decided outside the gateway (OpsTend
+checks the Directory and makes or switches off the keys through the management API); the
+gateway knows only person, key name and key.
+
+- **A second port**, `GATEWAY_PUBLIC_PORT` (off when unset; the OpsTend adapters set 9447),
+  with the same certificate as 9445. It takes **person keys and nothing else**: not the
+  shared key, not an application's key, not the admin password. A person key does not open
+  port 9445 either. Everything but the model API is "no such endpoint" there: no
+  management API, no page.
+- **The model API of the local models only**: `GET /v1/models` (also `/models`) lists the
+  local models and their aliases; `POST /v1/chat/completions` (also `/chat/completions`)
+  answers from a local model. A model of a subscription or a cloud connection, by id or
+  through an alias, is refused with 403 `model_not_allowed` whatever is signed in: sharing
+  a subscription with other people would break the providers' terms. The emergency path
+  never serves a person key. The gateway has no `/v1/completions` or `/v1/embeddings`, so
+  the public port offers models and chat only.
+- **One answer for every wrong key.** A key that never existed, was switched off, is only
+  close, or is of another kind gets the same 401 `invalid_api_key`.
+- **Limits per key**: `GATEWAY_PERSON_RATE` requests a minute (default 30) and
+  `GATEWAY_PERSON_TOKENS_DAY` tokens per UTC day (default 2,000,000, counted from what the
+  answers say they used; a request is refused once the day's tokens are used up, so the
+  last one may exceed it). Past either: 429 (`rate_limited`, `tokens_exhausted`) with
+  `Retry-After`. Refused requests do not use up the rate. A streamed request is sent with
+  `stream_options.include_usage` so that its tokens are counted.
+- **One audit line per request** in the log: `audit person=… key='…' model=… tokens=…
+  status=… METHOD /path`. Never the prompt, the answer or a key. A request with a wrong key
+  has a line without a person.
+
+Management (admin password, port 9445 only; the contract with OpsTend):
+
+| What | How |
+| --- | --- |
+| Make | `POST /admin/v1/person-keys` `{"person", "name"}` → 201 `{"id", "person", "name", "key", "created"}`; the key (`gwp_` and 256 random bits) is in this answer only |
+| List | `GET /admin/v1/person-keys[?person=USER]` → `{"keys": [{"id", "person", "name", "created", "last_used", "requests_today", "tokens_today"}]}`; never a key or a hash |
+| Switch off one | `DELETE /admin/v1/person-keys/ID` → 204; an id that is not there is no error |
+| Switch off a person's | `DELETE /admin/v1/person-keys?person=USER` → `{"revoked": n}` |
+
+`person` is 1 to 64 letters, digits, `.`, `_`, `@` or `-` (a Directory user name); `name` a
+label of 1 to 63 letters, digits, spaces, `.`, `_` or `-`, one per person (409
+`key_exists`); at most 20 keys per person and 5,000 in all (400 `too_many_keys`). Keys are
+kept as the keys of clients are: a salted slow hash (PBKDF2-HMAC-SHA256, the salt derived
+from `secret_key`), compared with all of them in constant time, in `state/persons.json`
+(mode 0600, in the volume that is backed up) with the use counters (written every 30
+seconds and when the gateway stops). A switched-off key is refused by the next request,
+with no restart; a changed `secret_key` makes every person key stop matching. Making and
+switching off leave an `audit` line too.
+
 ## Settings (environment)
 
 | Variable | |
@@ -310,6 +361,8 @@ key lets the gateway change its models only if the engine says so
 | `GATEWAY_BACKENDS` | `codex,gemini,ollama` by default; empty for none |
 | `GATEWAY_TIMEOUT`, `GATEWAY_QUEUE` | seconds per answer (default 240, 5 to 3600); requests waiting per backend (default 4) |
 | `GATEWAY_PORT`, `GATEWAY_HOST` | where it listens (9445, `0.0.0.0`) |
+| `GATEWAY_PUBLIC_PORT` | the public port for person keys, local models only ([above](#person-keys-and-the-public-port)); off unless set (the OpsTend adapters: 9447) |
+| `GATEWAY_PERSON_RATE`, `GATEWAY_PERSON_TOKENS_DAY` | per person key: requests a minute (default 30), tokens a day (default 2,000,000) |
 | `GATEWAY_DATA` | the data folder (`/data`): `state` (sign-ins, cloud keys sealed, the certificate) and `tools` (Google's CLI) |
 | `HTTPS_PROXY`, `NO_PROXY` | the allowlist proxy for every connection out; passed on to the CLIs |
 

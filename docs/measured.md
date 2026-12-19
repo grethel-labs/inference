@@ -67,3 +67,25 @@ the whole host. Those counters describe overlapping parts of shared memory. The
 tests allocated the stated context capacities and filled up to 65,536 tokens per
 request. The Q8_0 embedding-table variant's download was fully verified and its
 inference performance remains unmeasured.
+
+## Qwen4-35B-A3B Uncensored, fast and long
+
+On 19 December 2026, on the same machine, the Vulkan image with llama.cpp b13146 ran
+`qwen4-35b-a3b-uncensored`: Q4_K_M weights with their embedded Q5_0 n-gram table
+on the CPU (lazy mmap), Q8_0 keys and values, one slot, a 64 GiB container limit.
+The entry came in through `POST /control/v1/models` (pins read from the Hub, both files
+downloaded into quarantine and checked); each profile was chosen with
+`POST /control/v1/active`. llama.cpp took the separate MTP head as `model-draft` with
+`spec-type = draft-mtp`. Generation: three prompts of 400 tokens each (German
+explanation, Python code, German story), temperature 0. Time to the first token: a
+short streamed question, three times.
+
+| Profile | Context | Switch (old model unloaded, new one answers) | Generated tokens/s | Draft tokens accepted | First token | Lowest available host RAM |
+| --- | --- | --- | --- | --- | --- | --- |
+| fast (MTP head, 2 drafted) | 262,144 | 9.8 s | 56.7 / 70.7 / 49.5 | 49 % / 75 % / 36 % | 0.16–0.30 s | 53.3 GiB |
+| long (no draft) | 1,048,576 | 8.6 s | 47.5 / 46.6 / 44.4 | — | 0.155 s | 43.6 GiB |
+
+Available host RAM was 76 GiB before the model was loaded; the switches found the
+files in the page cache. The draft head pays off most on structured text (code),
+least on free prose. Switching back to a 0.4 GB model took 2.0 s and gave all memory
+back.

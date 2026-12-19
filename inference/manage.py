@@ -10,7 +10,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -268,9 +268,9 @@ def switch(
     }
 
 
-def unused(config: Config, paths: Paths) -> list[Path]:
-    """Engines and model files the configuration no longer names."""
-    keep = {paths.model_file(f.sha256).name for m in config.models for f in m.files()}
+def unused(config: Config, paths: Paths, kept: Iterable[str] = ()) -> list[Path]:
+    """Engines and model files the configuration no longer names (nor `kept`, file names)."""
+    keep = {paths.model_file(f.sha256).name for m in config.models for f in m.files()} | set(kept)
     found = [
         f
         for f in sorted(paths.models.glob("*.gguf*"))
@@ -282,9 +282,9 @@ def unused(config: Config, paths: Paths) -> list[Path]:
     return found
 
 
-def prune(config: Config, paths: Paths) -> list[str]:
+def prune(config: Config, paths: Paths, kept: Iterable[str] = ()) -> list[str]:
     removed = []
-    for found in unused(config, paths):
+    for found in unused(config, paths, kept):
         if found.is_dir():
             shutil.rmtree(found, ignore_errors=True)
         else:

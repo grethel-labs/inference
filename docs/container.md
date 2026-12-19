@@ -31,7 +31,7 @@ Either a model from the table, by environment:
 
 | Variable | Meaning |
 | --- | --- |
-| `INFERENCE_MODELS` | ids from [the model table](../models/table.json), separated by commas. The first is loaded at start; the others when a client asks for them. |
+| `INFERENCE_MODELS` | ids from [the model table](../models/table.json), separated by commas. The first is loaded at start; the others when a client asks for them. Once a model was made active through the control API (`state/active.json`), that one is loaded instead and this is only the first choice of a new installation. |
 | `INFERENCE_CONTEXT` | context window in tokens, for all of them; default: the table's value |
 | `INFERENCE_MODELS_MAX` | how many models stay loaded at once (default 1) |
 | `INFERENCE_THREADS` | CPU threads (default: llama.cpp decides) |
@@ -51,6 +51,7 @@ For both:
 | `INFERENCE_PORT`, `INFERENCE_HOST` | where it listens (9444, `0.0.0.0`) |
 | `INFERENCE_GO_BACK` | `1` (default): if a changed configuration does not come up healthy, run the last one that did. `0`: fail instead; for orchestrators that go back themselves. |
 | `INFERENCE_PRUNE` | `1`: after a healthy start, delete model files the configuration no longer names (default `0`) |
+| `INFERENCE_TRIAL` | `1`: a trial of a copy; checks configuration, table, certificate and API, loads and downloads no model and changes nothing ([interfaces](interfaces.md#environment-variables)). Default `0`. |
 | `INFERENCE_START_SECONDS` | how long the default model may take to load and answer (default 1800) |
 | `INFERENCE_VULKAN_DEVICES` | Vulkan device numbers for llama.cpp, e.g. `0`. Default: every GPU it finds; a software renderer only when named here. |
 | `INFERENCE_HUB_CATALOG` | Comma-separated approved Hugging Face repository references, e.g. `Qwen/Qwen2.5-0.5B-Instruct-GGUF` or `owner/repo@tag`. Up to ten. The control API displays the latest pinned GGUF inventory for each candidate and retains stale metadata during a registry outage. Defaults to empty. |
