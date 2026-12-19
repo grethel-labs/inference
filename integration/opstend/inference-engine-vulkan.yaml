@@ -7,6 +7,12 @@ version: "0.1.0"
 description: A local language model as a service of its own (llama.cpp on a GPU through Vulkan), used by the AI gateway on any host of the fleet.
 category: ai
 homepage: https://github.com/grethel-labs/inference
+program:
+  id: inference
+  variant: "Engine only, GPU"
+  summary: "A model engine for a gateway on another host, on a GPU. Not usable alone."
+  order: 60
+  part: true
 provides: [ai-engine]
 # Its ports are published for the gateway; OpsTend lets only the hosts that use them in.
 prefers:

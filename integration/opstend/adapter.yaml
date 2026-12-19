@@ -6,6 +6,11 @@ version: "1.3.0"
 description: Language models on your own hardware behind an OpenAI-compatible API (llama.cpp). Runs on the CPU.
 category: ai
 homepage: https://github.com/grethel-labs/inference
+program:
+  id: inference
+  variant: "Model server, CPU (no gateway)"
+  summary: "One model server with an OpenAI API on the CPU. No subscriptions, no cloud providers, no person keys."
+  order: 50
 provides: [ai-model]
 services:
   - name: api
