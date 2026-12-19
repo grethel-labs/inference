@@ -5,8 +5,11 @@ engines that run as services of their own, which OpsTend connects (settings.py).
 An engine speaks HTTPS with an authority of its own. Where the gateway is given that
 authority, certificate and name are verified against it. The engine of the application
 is not: the gateway cannot read its authority, so it trusts its certificate on first use
-and keeps it in its state (`engine.pem`). A different certificate is refused, except
-when the kept one is near its end (the engine renews it 60 days before), and can be
+and keeps it in its state (`engine.pem`). Over a connection that showed the kept
+certificate it then asks the engine's control API for the authority that signed it
+(`GET /control/v1/authority`) and keeps that too (`engine-ca.pem`). A different
+certificate is taken only when that authority signed it, which is how the engine's
+renewals (60 days before the end) reach the gateway; any other is refused, and can be
 trusted again through the management API after the engine's state was reset.
 
 A model is answered by an engine that has it, one with it loaded first; when that one
@@ -40,6 +43,17 @@ from gateway.settings import EngineAt, Settings
 from inference import certs, table
 
 
+AUTHORITY_RETRY_SECONDS = 600
+
+
+def _signed_by(pem: str, authority: Path) -> bool:
+    """Whether `authority` signed the certificate `pem`, and it is valid now."""
+    with tempfile.TemporaryDirectory() as folder:
+        shown = Path(folder) / "shown.pem"
+        shown.write_text(pem)
+        return certs.signed_by(shown, authority)
+
+
 class Engine(Source):
     name = "engine"
     label = "Local engine (llama.cpp)"
@@ -53,8 +67,10 @@ class Engine(Source):
         self.port = parsed.port or 443
         # Keep the existing pin for a bundled engine. Each separately wired engine
         # must retain its own trust decision.
-        filename = "engine.pem" if at.name == "engine" else f"engine-{at.name}.pem"
-        self.pin = settings.state / filename
+        filename = "engine" if at.name == "engine" else f"engine-{at.name}"
+        self.pin = settings.state / f"{filename}.pem"
+        self.authority = settings.state / f"{filename}-ca.pem"
+        self._ask_authority_after = 0.0  # monotonic time; an engine without the route is asked again later
         self.lane = Lane(4, settings.queue + 4)
         self.known = {m["id"]: m for m in table.load().values()}
         self.lock = threading.Lock()
@@ -86,22 +102,51 @@ class Engine(Source):
             kept = self.pin.read_text()
             if kept == pem:
                 return
-            with tempfile.NamedTemporaryFile("w", suffix=".pem") as fh:
-                fh.write(pem)
-                fh.flush()
-                renewed = certs.days_left(self.pin) < certs.RENEW_BEFORE_DAYS and certs.days_left(Path(fh.name)) > 0
-            if renewed:
+            if self.authority.exists() and _signed_by(pem, self.authority):
                 self.pin.write_text(pem)
-                log("gateway: the engine renewed its certificate; the new one is trusted")
+                log("gateway: the engine renewed its certificate; its authority signed the new one")
                 return
         raise GatewayError(502, "the engine shows another certificate than the one the gateway trusts; if its state "
                                 "was reset, trust it again: POST /admin/v1/engine/trust", "engine_untrusted")  # fmt: skip
+
+    def _learn_authority(self) -> None:
+        """Keep the authority that signed the kept certificate, so that the engine's
+        renewed ones are taken. It is asked for over a connection that showed the kept
+        certificate, and kept only when it signed that one."""
+        if self.at.ca_file or self.at.control is None or self.authority.exists():
+            return
+        if time.monotonic() < self._ask_authority_after:
+            return
+        self._ask_authority_after = time.monotonic() + AUTHORITY_RETRY_SECONDS
+        try:
+            answer = self.open("GET", "/control/v1/authority", timeout=15, port=self.at.control)
+            with answer:
+                data = answer.read()
+            found = json.loads(data) if answer.status == 200 else {}
+        except (GatewayError, OSError, http.client.HTTPException, ValueError):
+            return  # an engine without the route: its certificate stays pinned as it is
+        ca_pem = found.get("ca_pem") if isinstance(found, dict) else None
+        if not isinstance(ca_pem, str) or "-----BEGIN CERTIFICATE-----" not in ca_pem:
+            return
+        with self.lock:
+            if not self.pin.exists() or self.authority.exists():
+                return
+            with tempfile.TemporaryDirectory() as folder:
+                candidate = Path(folder) / "ca.pem"
+                candidate.write_text(ca_pem)
+                if not certs.signed_by(self.pin, candidate):
+                    log(f"gateway: the engine {self.at.name} named an authority that did not sign its certificate")
+                    return
+            self.authority.write_text(ca_pem)
+        log(f"gateway: the authority of the engine {self.at.name} is kept; its renewed certificates are trusted")
 
     def trust_again(self) -> dict[str, Any]:
         if self.at.ca_file:
             return {"trusted": True}  # its authority is given; nothing is remembered
         with self.lock:
             self.pin.unlink(missing_ok=True)
+            self.authority.unlink(missing_ok=True)
+        self._ask_authority_after = 0.0
         self.request("GET", "/health", timeout=15)
         return {"trusted": True}
 
@@ -146,6 +191,8 @@ class Engine(Source):
     def open(self, method: str, path: str, body: Any = None, timeout: float = 30,
              port: int | None = None) -> http.client.HTTPResponse:  # fmt: skip
         connection = self.connect(timeout, port)
+        if port is None:
+            self._learn_authority()
         try:
             connection.request(method, path, body=json.dumps(body).encode() if body is not None else None,
                                headers={"authorization": f"Bearer {self.at.key}",

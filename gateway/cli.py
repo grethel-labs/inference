@@ -20,7 +20,7 @@ client-keys      the clients that have a key: name, scope, creation time; never 
 emergency-status      the emergency path: grants, approved providers, whether it is in use
 emergency-provider P  approve provider P (subscription or cloud connection) for emergencies
 emergency-provider-remove P   take that back
-emergency-grant --alias A --to MODEL [--to MODEL] [--redact] [--ask-first]
+emergency-grant --alias A --to MODEL [--to MODEL] [--redact] [--ask-first] [--beyond-scope]
                 [--limit NAME=NUMBER] NAME
                       while the engine is down, shareable requests of client NAME for the
                       local model or alias A may be answered by these models, in this order
@@ -105,22 +105,21 @@ class Client:
         raise RuntimeError(f"the gateway's server does not answer ({failure}); is the service running?")
 
 
+NO_MODEL_YET = ("no model yet: the engine has none loaded or reachable, no subscription is signed in and no "
+                "cloud connection is added. Sign in (actions \"Sign in: …\") or add a connection on the "
+                "management page, then try again.")
+
+
 def connection(s: config.Settings, client: Client) -> dict[str, Any]:
     """What the ai-model contract of OpsTend asks for, with the models of every class.
-    Fails while there is no model at all, with the reason, so that the person sees what
-    to do.
+    Address and authority are given even while there is no model at all (an engine that
+    still starts or downloads): the list is then empty and `note` says what to do.
     """
     models = client.call("/admin/v1/models?scope=cloud", timeout=120).get("models", [])
-    if not models:
-        raise RuntimeError(
-            "no model yet: the engine has none loaded or reachable, no subscription is signed in and no "
-            "cloud connection is added. Sign in (actions \"Sign in: …\") or add a connection on the "
-            "management page, then try again."
-        )
     url = f"https://{s.names[0]}:{s.port}/v1"
     if ":" in s.names[0]:
         url = f"https://[{s.names[0]}]:{s.port}/v1"
-    return {
+    found: dict[str, Any] = {
         "api": "openai",
         "url": url,
         "ca_pem": (s.tls / "ca.crt").read_text(),
@@ -129,6 +128,9 @@ def connection(s: config.Settings, client: Client) -> dict[str, Any]:
                                                            if m.get("alias") else {})}
                    for m in models if m.get("visible", True)],
     }
+    if not models:
+        found["note"] = NO_MODEL_YET
+    return found
 
 
 def emergency(args: argparse.Namespace, client: Client) -> Any:
@@ -159,7 +161,7 @@ def emergency(args: argparse.Namespace, client: Client) -> Any:
         limits[key] = int(value)
     return client.call("/admin/v1/emergency/grants", {
         "client": name, "alias": args.alias, "chain": args.to or [], "secrets": "redact" if args.redact else "refuse",
-        "ask_first": args.ask_first, "limits": limits})  # fmt: skip
+        "ask_first": args.ask_first, "beyond_scope": args.beyond_scope, "limits": limits})
 
 
 class Supervisor:
@@ -239,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--to", action="append", help="emergency-grant: a provider's model; repeat for a chain")
     parser.add_argument("--redact", action="store_true", help="emergency-grant: remove recognised secrets instead of refusing")
     parser.add_argument("--ask-first", action="store_true", help="emergency-grant: wait for a person at every outage")
+    parser.add_argument("--beyond-scope", action="store_true",
+                        help="emergency-grant: let the client leave farther than its key's scope")
     parser.add_argument("--limit", action="append", help="emergency-grant: NAME=NUMBER, see docs/gateway.md")
     parser.add_argument("--arch", default=os.uname().machine, help="build-tools: amd64 or arm64")
     parser.add_argument("--opt", default="/opt/gateway", help="build-tools: where the tools go")

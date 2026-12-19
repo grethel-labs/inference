@@ -94,6 +94,8 @@ def _json(url: str, headers: dict[str, str], body: Any = None, timeout: float = 
     try:
         with _opener(context).open(request, timeout=timeout) as answer:
             return answer.status, json.loads(answer.read() or b"{}")
+    except Redirected as exc:
+        raise _redirect_refused(exc, str(urllib.parse.urlsplit(url).hostname)) from None
     except urllib.error.HTTPError as exc:
         try:
             return exc.code, json.loads(exc.read() or b"{}")
@@ -103,9 +105,27 @@ def _json(url: str, headers: dict[str, str], body: Any = None, timeout: float = 
         raise GatewayError(502, f"{urllib.parse.urlsplit(url).hostname} did not answer: {exc}", "upstream_down") from exc
 
 
+class Redirected(urllib.error.HTTPError):
+    """A provider answered with a redirect. It is not followed: the request carries the
+    connection's key, which goes to the address that was configured and nowhere else."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any,
+                         newurl: str) -> urllib.request.Request | None:
+        raise Redirected(req.full_url, code, "redirect not followed", headers, fp)
+
+
+def _redirect_refused(exc: Redirected, name: str) -> GatewayError:
+    exc.close()
+    message = f"{name} answered with a redirect ({exc.code}), which is not followed with the key: check its base_url"
+    return GatewayError(502, message, "upstream_error")
+
+
 def _opener(context: ssl.SSLContext | None) -> urllib.request.OpenerDirector:
-    """Proxies from the environment (the egress allowlist); the connection's authorities."""
-    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=context or _context("")))
+    """Proxies from the environment (the egress allowlist); the connection's authorities;
+    no redirects."""
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=context or _context("")), _NoRedirect)
 
 
 def _reason(found: Any) -> str:
@@ -356,6 +376,10 @@ class Connection(RemoteSource):
                                          method="POST")  # fmt: skip
         try:
             answer = _opener(self.context).open(request, timeout=timeout)
+        except Redirected as exc:
+            error = _redirect_refused(exc, self.label)
+            ERRORS.add(self.name, error.message)
+            raise error from None
         except urllib.error.HTTPError as exc:
             ERRORS.add(self.name, f"chat answered {exc.code}")
             return Relay(exc.code, exc.headers.get("content-type", "application/json"), exc)

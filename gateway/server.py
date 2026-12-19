@@ -252,9 +252,18 @@ class Handler(BaseHTTPRequestHandler):
     sessions: dict[str, float]
     lock: threading.Lock
     client_name = ""  # the named client of the request being answered, for the log line
+    body_read = False  # whether the request's body was taken off the connection
     tokens = 0  # what the answer being sent used, as it says
 
     # -- plumbing --------------------------------------------------------------------
+
+    def _body_left(self) -> bool:
+        """Whether the request came with a body that is still on the connection. Such a
+        connection is closed after the answer: what is left would otherwise be read as the
+        next request."""
+        if self.body_read:
+            return False
+        return "transfer-encoding" in self.headers or self.headers.get("content-length", "0").strip() not in ("", "0")
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the base class's name
         """One line per request, written by _route, without bodies or headers."""
@@ -268,6 +277,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("cache-control", "no-store")
         for name, value in (more or {}).items():
             self.send_header(name, value)
+        if self._body_left():
+            self.send_header("connection", "close")  # also sets close_connection
         self.end_headers()
 
     def _send(self, status: int, body: Any, more: dict[str, str] | None = None) -> None:
@@ -315,6 +326,8 @@ class Handler(BaseHTTPRequestHandler):
                            "invalid_admin_password", "authentication_error")  # fmt: skip
 
     def _body(self) -> dict[str, Any]:
+        if "transfer-encoding" in self.headers:
+            raise GatewayError(400, "send the request with a content-length, not in chunks", "invalid_request")
         try:
             size = int(self.headers.get("content-length", "0"))
         except ValueError:
@@ -324,6 +337,7 @@ class Handler(BaseHTTPRequestHandler):
         if size > BODY_MAX:
             raise GatewayError(413, f"the request is larger than {BODY_MAX} bytes", "request_too_large")
         raw = self.rfile.read(size) if size else b"{}"
+        self.body_read = True
         try:
             body = json.loads(raw)
         except ValueError:
@@ -335,6 +349,7 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self, method: str) -> None:
         started = time.monotonic()
         self.client_name = ""  # a connection serves several requests
+        self.body_read = False
         parsed = urllib.parse.urlsplit(self.path)
         path, query = urllib.parse.unquote(parsed.path), urllib.parse.parse_qs(parsed.query)
         status = 0
@@ -370,6 +385,8 @@ class Handler(BaseHTTPRequestHandler):
             log(f"gateway: {method} {path} failed: {type(exc).__name__}: {exc}")
             self._fail(GatewayError(500, "the gateway failed; its log says why", "internal_error"))
         finally:
+            if self._body_left():
+                self.close_connection = True
             who = f" client={self.client_name}" if self.client_name else ""
             log(f"gateway: {method} {path} {status} {time.monotonic() - started:.1f}s{who}")
 

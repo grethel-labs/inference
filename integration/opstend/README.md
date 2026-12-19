@@ -130,7 +130,9 @@ images pinned by tag and digest (`opstend-inference-gateway*.yaml`).
   port on the entry (the entry speaks HTTPS to it, the gateway's own certificate). Still
   exactly one LAN port, 9445. Not tried with a running OpsTend.
 - **Actions:** `connection` prints `{"api", "url", "ca_pem", "models"}` as above, with
-  ids such as `local:qwen3.5-4b` and `codex:gpt-…`; `sign-in-status`; `sign-in-codex`,
+  ids such as `local:qwen3.5-4b` and `codex:gpt-…`; while no model is ready (the engine
+  still starts or downloads, nothing signed in) it still prints address and authority,
+  with `models: []` and a `note` that says what to do; `sign-in-status`; `sign-in-codex`,
   `-gemini`, `-ollama`; `sign-out-…`; `client-key-add` and `client-key-revoke` (below).
   Gemini's sign-in needs a code typed back: on the management page at
   `https://ADDRESS:9445/ui/`.

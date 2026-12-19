@@ -65,6 +65,7 @@ answers 401 without it. Bodies are JSON of at most 64 KiB. Errors are
 | `POST /control/v1/discovery/refresh` | read the approved registries now (202; each source at most every 30 seconds; 409 when `INFERENCE_HUB_CATALOG` is empty) |
 | `POST /control/v1/admission` | `{"repository", "revision", "files"}`: 202, the engine verifies the approved pinned artifact list in quarantine |
 | `GET /control/v1/templates` | the reviewed chat templates |
+| `GET /control/v1/authority` | `{"ca_pem": …}`: the authority that signs the engine's certificate; 404 when the certificate is provided without one |
 
 ### Full entries and the active model
 
@@ -244,7 +245,7 @@ done, 1 failed (also unhealthy, or an upgrade that went back), 2 invalid configu
   `status`, `health`. `BACKEND` is `codex`, `gemini` or `ollama`.
   The emergency path: `emergency-status`, `emergency-provider NAME`,
   `emergency-provider-remove NAME`, `emergency-grant --alias A --to MODEL [--to MODEL]
-  [--redact] [--ask-first] [--limit NAME=NUMBER] NAME`, `emergency-revoke NAME`,
+  [--redact] [--ask-first] [--beyond-scope] [--limit NAME=NUMBER] NAME`, `emergency-revoke NAME`,
   `emergency-approve --alias A NAME`, `emergency-on`, `emergency-off`.
 
 `build-engine`, `build-scanner` and `build-tools` run while an image is built; they are
@@ -253,7 +254,8 @@ not part of the interface.
 `connect` and the gateway's `connection` print the object a client needs:
 `{"api": "openai", "url", "ca_pem", "models": [{"id", "context_tokens", "tools",
 "default"}]}`, from `connect` also `client` and `api_key`, from the gateway also each
-model's `class`.
+model's `class`. While the gateway has no model ready, `connection` still succeeds with
+`url` and `ca_pem`, an empty `models` list and a `note` that says what to do.
 
 ## Configuration file of a host
 

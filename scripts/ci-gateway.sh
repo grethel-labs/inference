@@ -111,7 +111,9 @@ echo "ok   both run"
 
 step "the connection action, as OpsTend reads it"
 for _ in $(seq 60); do
-  "$RUNTIME" exec $P-gateway gateway connection > "$WORK/connection.json" 2>/dev/null && break
+  # Address and authority come at once; the models once the engine has loaded one.
+  "$RUNTIME" exec $P-gateway gateway connection > "$WORK/connection.json" 2>/dev/null \
+    && field models.0.id < "$WORK/connection.json" > /dev/null 2>&1 && break
   sleep 2
 done
 cat "$WORK/connection.json"; echo

@@ -96,6 +96,8 @@ class Engine(Base):
                 "refused": {"evil": {"state": "failed", "error": "1 bytes after the end of the model data"}}})
         elif self.path == "/control/v1/templates":
             self.send(200, {"templates": [{"name": "chatml", "for": "any", "source": "here"}]})
+        elif self.path == "/control/v1/authority" and self.server.state.get("authority"):
+            self.send(200, {"ca_pem": self.server.state["authority"]})
         elif self.path == "/health":
             self.send(200, {"status": "ok"})
         else:
@@ -170,9 +172,19 @@ class Provider(Base):
             return False
         return True
 
+    def redirected(self) -> bool:
+        """With state["redirect"] set to an address, every request is sent there."""
+        target = self.server.state.get("redirect")
+        if target:
+            self.send_response(302)
+            self.send_header("location", target)
+            self.send_header("content-length", "0")
+            self.end_headers()
+        return bool(target)
+
     def do_GET(self) -> None:  # noqa: N802
         self.record(None)
-        if not self.authorised():
+        if self.redirected() or not self.authorised():
             return
         if self.path.startswith("/v1/models") and self.headers.get("x-api-key"):  # Anthropic
             self.send(200, {"data": [{"id": "claude-test-1", "type": "model"}], "has_more": False})
@@ -186,7 +198,7 @@ class Provider(Base):
     def do_POST(self) -> None:  # noqa: N802
         body = self.body()
         self.record(body)
-        if not self.authorised():
+        if self.redirected() or not self.authorised():
             return
         if failure := self.server.state.get("fail"):
             return self.send(*failure)

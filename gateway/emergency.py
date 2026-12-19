@@ -279,7 +279,7 @@ class Emergency:
 
     def grant(self, given: dict[str, Any]) -> dict[str, Any]:
         """One client may leave for one local model or alias, along a fixed chain."""
-        unknown = set(given) - {"client", "alias", "chain", "ceiling", "secrets", "ask_first", "limits"}
+        unknown = set(given) - {"client", "alias", "chain", "ceiling", "secrets", "ask_first", "beyond_scope", "limits"}
         if unknown:
             raise GatewayError(400, f"unknown fields: {', '.join(sorted(unknown))}", "invalid_request")
         client, alias, chain = given.get("client"), given.get("alias"), given.get("chain")
@@ -290,13 +290,14 @@ class Emergency:
             raise GatewayError(400, "alias: a local model or alias, such as local:high", "invalid_alias")
         if not isinstance(chain, list) or not 1 <= len(chain) <= 5 or not all(isinstance(c, str) for c in chain):
             raise GatewayError(400, "chain: one to five provider models, in the order they are tried", "invalid_chain")
-        for entry in chain:
-            self._destination(entry)
         ceiling, secrets = given.get("ceiling", SHAREABLE), given.get("secrets", "refuse")
-        ask_first = given.get("ask_first", False)
-        if ceiling not in CEILINGS or secrets not in SECRETS or not isinstance(ask_first, bool):
-            raise GatewayError(400, f"ceiling: {', '.join(CEILINGS)}; secrets: {' or '.join(SECRETS)}; ask_first: "
-                                    "true or false", "invalid_request")  # fmt: skip
+        ask_first, beyond_scope = given.get("ask_first", False), given.get("beyond_scope", False)
+        if (ceiling not in CEILINGS or secrets not in SECRETS or not isinstance(ask_first, bool)
+                or not isinstance(beyond_scope, bool)):
+            raise GatewayError(400, f"ceiling: {', '.join(CEILINGS)}; secrets: {' or '.join(SECRETS)}; ask_first and "
+                                    "beyond_scope: true or false", "invalid_request")
+        for entry in chain:
+            self._destination(entry, client, beyond_scope)
         limits = given.get("limits") or {}
         if not isinstance(limits, dict) or not set(limits) <= set(DEFAULTS) or not all(
             isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= MOST[k] for k, v in limits.items()
@@ -304,7 +305,7 @@ class Emergency:
             raise GatewayError(400, "limits: whole numbers for " + ", ".join(f"{k} (1 to {v})" for k, v in MOST.items()),
                                "invalid_limits")  # fmt: skip
         entry = {"chain": chain, "ceiling": ceiling, "secrets": secrets, "ask_first": ask_first,
-                 "limits": {**DEFAULTS, **limits}, "created": _now()}  # fmt: skip
+                 "beyond_scope": beyond_scope, "limits": {**DEFAULTS, **limits}, "created": _now()}
         with self.lock:
             self.state["grants"].setdefault(client, {})[alias] = entry
             self._forget_approval(client, alias)
@@ -312,8 +313,9 @@ class Emergency:
         log(f"gateway: emergency grant for client={client} alias={alias} chain={','.join(chain)}")
         return self.describe()
 
-    def _destination(self, entry: str) -> tuple[Source, str | None]:
-        """A concrete model of an approved provider, within what keys may reach at all."""
+    def _destination(self, entry: str, client: str, beyond_scope: bool) -> tuple[Source, str | None]:
+        """A concrete model of an approved provider, within what the client's own key may
+        reach, unless the grant was made explicitly beyond it (`beyond_scope`)."""
         if not re.fullmatch(r"[\x21-\x7e]{3,200}", entry):  # it goes into a response header
             raise GatewayError(400, "chain: a model id has no spaces or control characters", "invalid_chain")
         prefix, _, slug = entry.partition(":")
@@ -326,7 +328,15 @@ class Emergency:
                                "provider_not_approved")  # fmt: skip
         if not within(source.cls, self.gateway.s.key_scope):
             raise GatewayError(400, f"GATEWAY_KEY_SCOPE ({self.gateway.s.key_scope}) keeps keys from {source.cls} models",
-                               "invalid_chain")  # fmt: skip
+                               "invalid_chain")
+        held = self.gateway.clients.entries.get(client)
+        if held is None:
+            raise GatewayError(404, f"no client {client!r}", "unknown_client")
+        scope = self.gateway.clients.limit(held["scope"])
+        if not beyond_scope and not within(source.cls, scope):
+            raise GatewayError(400, f"the key of {client} has the scope {scope}, which keeps it from {source.cls} "
+                                    "models; grant it with beyond_scope (--beyond-scope) to let it leave all the same",
+                               "invalid_chain")
         _, wanted, resolved = self.gateway.resolve(entry)
         if resolved != entry:
             raise GatewayError(400, f"chain: {entry!r} is an alias, name the model", "invalid_chain")
@@ -501,7 +511,7 @@ class Emergency:
         for entry in grant["chain"]:
             with ERRORS.hushed():  # a provider may repeat the request in its error
                 try:
-                    source, slug = self._destination(entry)
+                    source, slug = self._destination(entry, client, grant.get("beyond_scope") is True)
                     if not source.ready() or not self._proxied(source):
                         log(f"gateway: emergency: {entry} is not ready or not behind the proxy")
                         continue
@@ -557,8 +567,8 @@ class Emergency:
         more = {"available": self.available()} if available else {}  # may ask the providers: not under the lock
         with self.lock:
             incident = self.state["incident"]
-            grants = [{"client": c, "alias": a, **{k: g[k] for k in ("chain", "ceiling", "secrets", "ask_first",
-                                                                      "limits", "created")}}
+            grants = [{"client": c, "alias": a, "beyond_scope": g.get("beyond_scope") is True,
+                       **{k: g[k] for k in ("chain", "ceiling", "secrets", "ask_first", "limits", "created")}}
                       for c, held in sorted(self.state["grants"].items()) for a, g in sorted(held.items())]  # fmt: skip
             active = bool(incident is not None and self.state["enabled"] and grants)
             approved = incident["approved"] if incident else []

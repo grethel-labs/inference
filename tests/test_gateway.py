@@ -82,6 +82,7 @@ class Running:
         self.gateway = Gateway(self.s)
         for backend in self.gateway.backends.values():
             backend.prepare()
+        self.ca = store.ca
         self.server = serve(self.gateway, str(store.cert), str(store.key))
         run_in_thread(self.server)
         context = ssl.create_default_context(cafile=str(store.ca))
@@ -427,20 +428,61 @@ class Keys(GatewayCase):
         status, found = self.b.chat("codex:--dangerously-bypass-approvals-and-sandbox")
         self.assertEqual((status, found["error"]["code"]), (400, "invalid_model"))
 
-    def test_the_connection_waits_for_a_model(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "no model yet"):
-            cli.connection(self.b.s, cli.Client(self.b.s))
+    def test_the_connection_without_a_model_still_names_address_and_authority(self) -> None:
+        found = cli.connection(self.b.s, cli.Client(self.b.s))
+        self.assertEqual((found["api"], found["url"], found["models"]), ("openai", f"https://192.0.2.10:{self.b.s.port}/v1", []))
+        self.assertEqual(found["ca_pem"], self.b.ca.read_text())
+        self.assertIn("no model yet", found["note"])
 
 
 # -- local -------------------------------------------------------------------------------------
+
+
+class Framing(GatewayCase):
+    """An answer given before the request's body was read must not leave that body on the
+    connection, where it would be taken for the next request."""
+
+    def exchange(self, head: str, body: bytes, after: bytes = b"") -> bytes:
+        context = ssl.create_default_context(cafile=str(self.b.ca))
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        with socket.create_connection(("127.0.0.1", self.b.s.port), timeout=10) as plain:
+            with context.wrap_socket(plain, server_hostname="127.0.0.1") as tls_socket:
+                tls_socket.sendall(f"{head}content-length: {len(body)}\r\n\r\n".encode() + body + after)
+                received = b""
+                tls_socket.settimeout(3)
+                try:
+                    while chunk := tls_socket.recv(65536):
+                        received += chunk
+                except (TimeoutError, ssl.SSLError, ConnectionError):
+                    pass
+        return received
+
+    def test_an_early_refusal_does_not_answer_the_body(self) -> None:
+        inner = b"GET /health HTTP/1.1\r\nhost: x\r\n\r\n"
+        for head in ("POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\nauthorization: Bearer wrong\r\n",
+                     "POST /admin/v1/clients HTTP/1.1\r\nhost: x\r\n",
+                     "POST /nowhere HTTP/1.1\r\nhost: x\r\n",
+                     "GET /health HTTP/1.1\r\nhost: x\r\n"):
+            received = self.exchange(head, inner)
+            self.assertEqual(received.count(b"HTTP/1.1 "), 1, (head, received))
+            self.assertIn(b"connection: close", received.lower(), head)
+
+    def test_a_body_that_was_read_keeps_the_connection(self) -> None:
+        body = json.dumps({"model": "codex"}).encode()
+        received = self.exchange(f"POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {KEY}\r\n",
+                                 body, b"GET /health HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
+        self.assertEqual(received.count(b"HTTP/1.1 "), 2, received)
+        self.assertIn(b"HTTP/1.1 400 ", received)
+        self.assertIn(b"HTTP/1.1 200 ", received)
 
 
 class Local(GatewayCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        store = tls(Path(self.tmp.name))
-        self.engine = servers.Fake(servers.Engine, store.cert, store.key)
+        self.store = tls(Path(self.tmp.name))
+        self.engine = servers.Fake(servers.Engine, self.store.cert, self.store.key)
+        self.engine.state["authority"] = self.store.ca.read_text()
         self.addCleanup(self.engine.close)
         self.env = {"GATEWAY_ENGINE_URL": f"https://localhost:{self.engine.port}",
                     "GATEWAY_ENGINE_CONTROL_PORT": str(self.engine.port),
@@ -514,21 +556,49 @@ class Local(GatewayCase):
         self.assertEqual(self.engine.state["hub"], {"repository": "owner/repo", "file": "m.gguf", "template": "chatml",
                                                        "id": "mine"})  # only the fields it knows  # fmt: skip
 
+    def restart_engine(self, store: certs.Store) -> None:
+        self.engine.close()
+        self.engine = servers.Fake(servers.Engine, store.cert, store.key)
+        if store.ca.exists():
+            self.engine.state["authority"] = store.ca.read_text()
+        self.addCleanup(self.engine.close)
+        self.b.gateway.engine.members[0].port = self.engine.port
+        self.b.gateway.engine.members[0]._state = None
+
     def test_the_engine_certificate_is_kept(self) -> None:
         self.b.ids()
         pinned = (self.b.s.state / "engine.pem").read_text()
         # The engine comes back with another certificate (its state was reset).
-        self.engine.close()
-        other = tls(Path(self.tmp.name) / "other")
-        self.engine = servers.Fake(servers.Engine, other.cert, other.key)
-        self.b.gateway.engine.members[0].port = self.engine.port
-        self.b.gateway.engine.members[0]._state = None
+        self.restart_engine(tls(Path(self.tmp.name) / "other"))
         status, found = self.b.chat("local:qwen3-0.6b")
         self.assertEqual((status, found["error"]["code"]), (502, "engine_untrusted"))
         self.assertEqual(self.b.ids(), [])
         self.assertEqual((self.b.s.state / "engine.pem").read_text(), pinned)
         self.assertEqual(self.b.admin("POST", "/engine/trust")[0], 200)
         self.assertEqual(self.b.chat("local:qwen3-0.6b")[0], 200)
+
+    def test_a_renewed_engine_certificate_is_trusted_by_its_authority(self) -> None:
+        self.assertEqual(self.b.chat("local:qwen3-0.6b")[0], 200)
+        self.assertEqual((self.b.s.state / "engine-ca.pem").read_text(), self.store.ca.read_text())
+        certs.ensure(self.store, ["127.0.0.1", "localhost"], renew=True)  # same authority, new key
+        self.restart_engine(self.store)
+        self.assertEqual(self.b.chat("local:qwen3-0.6b")[0], 200)
+        self.assertEqual((self.b.s.state / "engine.pem").read_text(), self.store.cert.read_text())
+
+    def test_a_certificate_near_its_end_is_not_replaced_by_any_other(self) -> None:
+        self.engine.state.pop("authority")  # an engine that does not name its authority
+        certs.issue(self.store, "IP:127.0.0.1,DNS:localhost", days=30)
+        self.restart_engine(self.store)
+        self.engine.state.pop("authority")
+        self.assertEqual(self.b.chat("local:qwen3-0.6b")[0], 200)
+        stranger = certs.Store(Path(self.tmp.name) / "stranger")
+        stranger.folder.mkdir()
+        certs.make_ca(stranger)
+        certs.issue(stranger, "IP:127.0.0.1,DNS:localhost")
+        self.restart_engine(stranger)
+        status, found = self.b.chat("local:qwen3-0.6b")
+        self.assertEqual((status, found["error"]["code"]), (502, "engine_untrusted"))
+        self.assertEqual((self.b.s.state / "engine.pem").read_text(), self.store.cert.read_text())
 
     def test_status_names_the_engine(self) -> None:
         found = self.b.admin("GET", "/status")[1]
@@ -554,6 +624,7 @@ class Cloud(GatewayCase):
     def setUp(self) -> None:
         super().setUp()
         store = tls(self.b.data / "provider")
+        self.provider_pair = (store.cert, store.key)
         self.provider = servers.Fake(servers.Provider, store.cert, store.key)
         self.addCleanup(self.provider.close)
         self.ca = store.ca.read_text()
@@ -646,6 +717,20 @@ class Cloud(GatewayCase):
         self.assertIn("invalid x-api-key", found["error"]["message"])
         self.assertNotIn("sk-not-the-right-one", json.dumps(self.b.admin("GET", "/errors")[1]))
         self.assertTrue(self.b.admin("GET", "/errors")[1]["errors"])
+
+    def test_keys_never_follow_a_redirect(self) -> None:
+        other = servers.Fake(servers.Provider, *self.provider_pair)
+        self.addCleanup(other.close)
+        self.add("anthropic", "anthropic", self.base)
+        self.add("openai", "openai", self.base + "/v1")
+        self.assertEqual(self.b.chat("anthropic:claude-test-1")[0], 200)
+        self.provider.state["redirect"] = f"https://127.0.0.1:{other.port}"
+        for model in ("anthropic:claude-test-1", "openai:gpt-test"):
+            status, found = self.b.chat(model)
+            self.assertEqual((status, found["error"]["code"]), (502, "upstream_error"), model)
+        self.b.gateway.connections.live["openai"].invalidate_catalog()
+        self.assertNotIn("openai:gpt-test", self.b.ids())
+        self.assertEqual(other.seen, [])
 
     def test_an_allowlist_of_models(self) -> None:
         self.add("openai", "openai", self.base + "/v1", models=["gpt-test"])

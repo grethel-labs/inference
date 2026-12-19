@@ -182,8 +182,9 @@ once. A grant with `--ask-first` answers 503 until a person approves the outage
 The engine counts as back after 6 good checks in a row, at least 2 minutes after the
 outage began, and a real short answer. Requests in flight finish.
 
-A grant is a decision of its own: it reaches a provider even for a key limited to
-`--scope local`, but never farther than `GATEWAY_KEY_SCOPE`. Subscriptions and cloud
+A grant keeps to the scope of the client's key: a key made with `--scope local` gets no
+grant to a provider unless the grant is made explicitly beyond it (`--beyond-scope`,
+`"beyond_scope": true`). Never farther than `GATEWAY_KEY_SCOPE`. Subscriptions and cloud
 accounts are used under their provider's terms, and the data is where the provider
 keeps it: that is your decision.
 
@@ -226,8 +227,11 @@ and OpsTend's management calls), `secret_key` (encrypts the cloud keys: AES-256-
 key derived with HKDF-SHA256, the connection id as associated data; it also keys the
 hashes of client keys). A fourth,
 `engine_key`, is shared by gateway and engine. The engine's certificate is trusted on
-first use and pinned; after the engine's state is reset, `POST /admin/v1/engine/trust`
-accepts its new one.
+first use and pinned (`engine.pem`). Over a connection that showed the pinned
+certificate, the gateway asks the engine's control API for the authority that signed it
+and keeps that too (`engine-ca.pem`); a renewed certificate is taken only when that
+authority signed it, and any other is refused. After the engine's state is reset,
+`POST /admin/v1/engine/trust` accepts its new certificate and authority.
 
 Sign-ins of the CLIs live in the gateway's state volume, one folder per backend
 (`/data/state/codex`, `gemini`, `ollama`, mode 0700; the gateway runs with umask 077, so

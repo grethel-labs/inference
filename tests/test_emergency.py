@@ -282,6 +282,25 @@ class Destination(Case):
         self.assertEqual(self.code(), (502, "emergency_failed"))
         self.assertEqual(self.sent(), [])
 
+    def test_a_grant_keeps_to_the_scope_of_the_client_s_key(self) -> None:
+        kiosk = self.client("kiosk", scope="local")
+        body = {"client": "kiosk", "alias": "local:high", "chain": ["vendor:gpt-test"]}
+        status, found = self.b.admin("POST", "/emergency/grants", body)
+        self.assertEqual((status, found["error"]["code"]), (400, "invalid_chain"))
+        self.assertIn("scope", found["error"]["message"])
+        # A grant written before this check gets nothing out either.
+        with self.e.lock:
+            self.e.state["grants"]["kiosk"] = {"local:high": dict(self.e.state["grants"]["billing"]["local:high"])}
+        self.outage()
+        self.assertEqual(self.code(key=kiosk), (502, "emergency_failed"))
+        self.assertEqual(self.sent(), [])
+        # Made explicitly beyond the key's scope, the grant lets it leave.
+        status, found = self.b.admin("POST", "/emergency/grants", {**body, "beyond_scope": True})
+        self.assertEqual(status, 200, found)
+        self.assertEqual([g["beyond_scope"] for g in found["grants"] if g["client"] == "kiosk"], [True])
+        self.assertEqual(self.code(key=kiosk), (200, None))
+        self.assertEqual(len(self.sent()), 1)
+
     def test_the_shared_key_and_unknown_clients_get_no_grant(self) -> None:
         for name in ("", "nobody"):
             body = {"client": name, "alias": "local:high", "chain": ["vendor:gpt-test"]}

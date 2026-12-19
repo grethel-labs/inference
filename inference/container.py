@@ -636,7 +636,7 @@ class Supervisor:
             return [v for name, v in keys.read(self.paths.keys).items() if name != keys.OWN]
 
         server = control.ControlServer((given.host, given.control_port), own, given.api_key, store.cert, store.key,
-                                       clients if given.control_clients else list)  # fmt: skip
+                                       clients if given.control_clients else list, store.ca)
         control.start(server)
         return server
 
