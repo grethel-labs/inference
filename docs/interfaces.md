@@ -58,12 +58,62 @@ answers 401 without it. Bodies are JSON of at most 64 KiB. Errors are
 
 | Route | |
 | --- | --- |
-| `GET /control/v1/models` | the model table: per model `downloaded`, `offered`, `fits`, `download` (progress), `checks`; `refused`; `malware_scan`; `discovery` |
-| `POST /control/v1/models` | `{"id": …}` of the table, or `{"repository", "revision", "file", "template"[, "id", "accept_template"]}` of Hugging Face: 202, the download runs |
-| `DELETE /control/v1/models/{id}` | no longer offered, its files deleted |
+| `GET /control/v1/models` | the model table: per model `downloaded`, `offered`, `fits`, `profiles`, `download` (progress), `checks`; `active`; `refused`; `malware_scan`; `discovery` |
+| `POST /control/v1/models` | `{"id": …}` of the table, or `{"repository", "revision", "file", "template"[, "id", "accept_template"]}` of Hugging Face: 202, the download runs; or a full table entry `{"entry": {…}}`: 202, downloaded and kept, nothing restarts |
+| `POST /control/v1/active` | `{"id", "profile"}`: llama-server restarts with only that model in that profile; 200 once it answers |
+| `DELETE /control/v1/models/{id}` | no longer offered, its files deleted; 409 for the active model |
 | `POST /control/v1/discovery/refresh` | read the approved registries now (202; each source at most every 30 seconds; 409 when `INFERENCE_HUB_CATALOG` is empty) |
 | `POST /control/v1/admission` | `{"repository", "revision", "files"}`: 202, the engine verifies the approved pinned artifact list in quarantine |
 | `GET /control/v1/templates` | the reviewed chat templates |
+
+### Full entries and the active model
+
+OpsTend keeps the model table of an installation and hands an engine the entries it
+needs. `POST /control/v1/models` with `{"entry": {…}}` takes one entry in the schema of
+`models/table.json` (with `draft`, `artifacts`, `embedding_table`, `options` and
+`profiles`; `checked` and `needs` are filled in when missing). Every file's revision
+must be a full commit, and the engine reads size and SHA-256 of every file from the
+Hub's API again before anything else:
+
+| Answer | When |
+| --- | --- |
+| `202 {"id", "state": "downloading", "pinned"}` | the download into quarantine runs; the files are checked like any model |
+| `400` | not an entry of the schema, or a branch or tag instead of a commit |
+| `404` | the Hub does not know the repository, commit or file |
+| `409` | a pin differs from the Hub, or the id names another entry here |
+| `422 {"error", "profiles"}` | the model fits the memory in no profile |
+| `507` | the models volume cannot hold the files that are missing and 5 % more |
+
+Adding does not restart or unload anything. The model is kept on disk
+(`state/held.json`) but offered only once it is made active.
+
+Profiles: `fast` runs the entry's MTP draft head (`spec-type = draft-mtp`, the
+entry's `spec-draft-n-max`) with a context of 262,144 tokens; `long` runs without it,
+with the context up to `context_max`. An entry without `profiles` gets `fast` (only with
+a `draft`) and `long`. `GET /control/v1/models` gives per model `profiles: {name:
+{context, draft, memory_mb, fits[, problem]}}` and at the top `active: {id, profile}`
+(null until a model was made active). A profile fits when its estimate stays within
+`INFERENCE_MEMORY_BUDGET_MIB` and, with `INFERENCE_UNIFIED_MEMORY=1`, when the part that
+stays resident (without the embedding table that is mapped and read lazily) leaves the
+host 12 GiB of its available memory once the active model is unloaded.
+
+`POST /control/v1/active` with `{"id", "profile"}` renders the presets with only that
+model, marked to load at start, and restarts llama-server, not the container. The old
+model is unloaded first (the whole process group ends); never are two models loaded.
+
+| Answer | When |
+| --- | --- |
+| `200 {"id", "profile", "loaded_s"}` | the new model answers |
+| `400` | no such profile for this model, or the body is not `{"id", "profile"}` |
+| `404` | no such model here |
+| `409` | not downloaded and checked yet, another switch runs, or a mounted configuration decides |
+| `422 {"error", "stage": "fit"}` | it does not fit; refused before anything is unloaded |
+| `502 {"error", "stage", "restored"}` | it did not come up (`stage`: `files`, `start` or `answer`); the previous model is loaded again and `restored` says whether it answers |
+
+The choice is kept in `state/active.json`; when the container starts again, it wins over
+`INFERENCE_MODELS`, which is then only the first choice of a new installation. After a
+switch only the active model is offered; the previous one stays on disk (also with
+`INFERENCE_PRUNE=1`) until `DELETE /control/v1/models/{id}`.
 
 The `discovery` list, also carried through `GET /admin/v1/local/models`, is separate
 from the engine's model table. Each candidate has `registry`, `repository`, `reference`,

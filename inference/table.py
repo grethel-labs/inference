@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from inference import profiles
 from inference.config import MODEL_ID, Invalid, parse_model, repository_file
 
 TABLE = Path(__file__).resolve().parents[1] / "models" / "table.json"
@@ -19,7 +20,7 @@ REQUIRED = {
     "context", "context_max", "needs", "tools", "checked", "template",
 }  # fmt: skip
 OPTIONAL = {"options", "draft", "note", "accept_template", "artifacts", "embedding_table", "tensor_placement",
-            "quantization", "memory_profile"}
+            "quantization", "memory_profile", "profiles"}
 
 
 def url(repository: str, revision: str, file: str) -> str:
@@ -52,6 +53,7 @@ def check(raw: Any) -> dict[str, dict[str, Any]]:
             raise Invalid(f"{what}: unknown memory profile")
         if entry["purpose"] not in ("chat", "test") or not isinstance(entry["tools"], bool):
             raise Invalid(f"{what}: purpose is chat or test, tools true or false")
+        profiles.check(entry, what)
         parse_model(model(entry), SOURCE)
         found[entry["id"]] = entry
     return found

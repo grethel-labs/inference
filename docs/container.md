@@ -31,7 +31,7 @@ Either a model from the table, by environment:
 
 | Variable | Meaning |
 | --- | --- |
-| `INFERENCE_MODELS` | ids from [the model table](../models/table.json), separated by commas. The first is loaded at start; the others when a client asks for them. |
+| `INFERENCE_MODELS` | ids from [the model table](../models/table.json), separated by commas. The first is loaded at start; the others when a client asks for them. Once a model was made active through the control API (`state/active.json`), that one is loaded instead and this is only the first choice of a new installation. |
 | `INFERENCE_CONTEXT` | context window in tokens, for all of them; default: the table's value |
 | `INFERENCE_MODELS_MAX` | how many models stay loaded at once (default 1) |
 | `INFERENCE_THREADS` | CPU threads (default: llama.cpp decides) |

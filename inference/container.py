@@ -25,7 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from inference import artifacts, certs, control, discovery, files, keys, malware, manage, memory, render, screen, table, templates
+from inference import (artifacts, certs, control, discovery, files, keys, malware, manage, memory, profiles, render, screen,
+                       table, templates)
 from inference.api import Api
 from inference.config import ARCHES, BACKENDS, KV_TYPES, LAZY_MODES, LOAD_MODES, SHA256, Config, Engine, Invalid, parse
 from inference.render import ContainerPaths
@@ -192,8 +193,12 @@ def engine_of(paths: ContainerPaths) -> dict[str, str]:
     return {k: str(found[k]) for k in ("name", "build", "backend", "arch", "sha256")}
 
 
-def selected_model(given: Settings, entry: dict[str, Any], default: bool = False) -> dict[str, Any]:
-    model = table.model(entry, default, given.context)
+def selected_model(given: Settings, entry: dict[str, Any], default: bool = False,
+                   profile: str | None = None) -> dict[str, Any]:  # fmt: skip
+    """A model of the table with the environment's settings; a profile decides the context
+    and the draft head (INFERENCE_CONTEXT then does not apply).
+    """
+    model = table.model(entry, default, None if profile else given.context)
     if given.parallel is not None:
         model["options"]["parallel"] = given.parallel
     if given.cache_type is not None:
@@ -205,11 +210,11 @@ def selected_model(given: Settings, entry: dict[str, Any], default: bool = False
             if value is not None:
                 embedding[name] = value
         model["embedding_table"] = embedding
-    return model
+    return profiles.apply(model, entry, profile) if profile else model
 
 
 def raw_config(given: Settings, engine: dict[str, str], models: dict[str, dict[str, Any]],
-               added: list[str] | None = None) -> dict[str, Any]:  # fmt: skip
+               added: list[str] | None = None, active: dict[str, str] | None = None) -> dict[str, Any]:  # fmt: skip
     """The configuration, in the same form as on a host. From the mounted file if there
     is one, otherwise from the model table and the environment. The engine is always
     the image's, and `listen.allow_from` is not enforced here (the runtime decides who
@@ -237,14 +242,20 @@ def raw_config(given: Settings, engine: dict[str, str], models: dict[str, dict[s
             if given.malware_scan:
                 raw["malware_scan"] = "on"
         return raw
-    if not given.models:
-        raise Invalid("name the models: INFERENCE_MODELS (ids of the model table) or a configuration file")
-    wanted = [*given.models, *(m for m in added or [] if m in models and m not in given.models)]
-    unknown = [m for m in given.models if m not in models]
-    if unknown:
-        raise Invalid(f"{unknown[0]!r} is not in the model table; it has: {', '.join(sorted(models))}")
-    if len(set(given.models)) != len(given.models):
-        raise Invalid("INFERENCE_MODELS names a model twice")
+    if active is not None and active["id"] in models:
+        # Chosen through the control API: INFERENCE_MODELS was only the first choice.
+        first = [active["id"]]
+    else:
+        active = None
+        if not given.models:
+            raise Invalid("name the models: INFERENCE_MODELS (ids of the model table) or a configuration file")
+        unknown = [m for m in given.models if m not in models]
+        if unknown:
+            raise Invalid(f"{unknown[0]!r} is not in the model table; it has: {', '.join(sorted(models))}")
+        if len(set(given.models)) != len(given.models):
+            raise Invalid("INFERENCE_MODELS names a model twice")
+        first = given.models
+    wanted = [*first, *(m for m in added or [] if m in models and m not in first)]
     # Only when on: a configuration without it is the same as before the option existed.
     scan = {"malware_scan": "on"} if given.malware_scan else {}
     return {
@@ -263,7 +274,7 @@ def raw_config(given: Settings, engine: dict[str, str], models: dict[str, dict[s
         "models_max": given.models_max,
         "defaults": {} if given.threads is None else {"threads": given.threads},
         "models": [
-            selected_model(given, models[name], default=(i == 0))
+            selected_model(given, models[name], default=(i == 0), profile=active["profile"] if active and i == 0 else None)
             for i, name in enumerate(wanted)
         ],
     }
@@ -277,7 +288,17 @@ def load(env: dict[str, str], paths: ContainerPaths) -> tuple[Settings, Config]:
         added = []
     added = [m for m in added if isinstance(m, str)] if isinstance(added, list) else []
     models = {**table.load(given.table), **control.custom(paths)}  # with those added from Hugging Face
-    return given, parse(raw_config(given, engine_of(paths), models, added))
+    active = control.read_active(paths)
+    if active is not None and active["id"] not in models and given.config_file is None:
+        files.say(f"the active model {active['id']} is not known here; starting with INFERENCE_MODELS")
+    return given, parse(raw_config(given, engine_of(paths), models, added, active))
+
+
+def kept_files(given: Settings, paths: ContainerPaths) -> set[str]:
+    """Names of the files of held models (state/held.json): a prune keeps them."""
+    models = {**table.load(given.table), **control.custom(paths)}
+    return {paths.model_file(f.sha256).name for mid in control.read_held(paths) if mid in models
+            for f in control.entry_files(models[mid])}  # fmt: skip
 
 
 def names_of(config: Config) -> list[str]:
@@ -345,6 +366,10 @@ class Supervisor:
         self.signing: threading.Thread | None = None
         self.estimates: dict[str, dict[str, Any]] = {}
         self.loaded_keys = b""  # the keys llama-server was started with
+        self.stage = ""  # how far a start got: files, start, answer
+        # A switch asked for by the control API: (id, profile, done, answer), run by process 1.
+        self.pending: tuple[str, str, threading.Event, list[tuple[int, dict[str, Any]]]] | None = None
+        self.pending_lock = threading.Lock()
 
     # -- preparing ---------------------------------------------------------------
 
@@ -429,6 +454,7 @@ class Supervisor:
         """The API answers and the default model answers; raises `Unhealthy` otherwise."""
         api = self.api(config)
         end = time.monotonic() + given.start_seconds
+        self.stage = "start"
         while not api.healthy():
             if self.child is None or self.child.poll() is not None:
                 raise Unhealthy("llama-server stopped while starting")
@@ -436,6 +462,7 @@ class Supervisor:
                 raise Unhealthy("the API did not answer in time")
             time.sleep(1)
         default = next((m for m in config.models if m.default), config.models[0])
+        self.stage = "answer"
         try:
             said = api.request(
                 "/v1/chat/completions",
@@ -486,9 +513,71 @@ class Supervisor:
             self.note(result="rolled_back", reason=reason, wanted=wanted["models"], estimated_memory=self.estimates, **manage.describe(old))
             return old
         files.write(self.paths.applied, config.canonical(), 0o644)
-        removed = manage.prune(config, self.paths) if given.prune else []
+        removed = manage.prune(config, self.paths, kept_files(given, self.paths)) if given.prune else []
         self.note(result="running", removed=removed, estimated_memory=self.estimates, **wanted)
         return config
+
+    def request_switch(self, mid: str, profile: str) -> tuple[int, dict[str, Any]]:
+        """From the control API's thread: hand the switch to process 1 and wait for it."""
+        done: threading.Event = threading.Event()
+        answer: list[tuple[int, dict[str, Any]]] = []
+        with self.pending_lock:
+            if self.pending is not None:
+                return 409, {"error": "a switch is running"}
+            self.pending = (mid, profile, done, answer)
+        if not done.wait(STOP_SECONDS * 4 + 2 * int(self.env.get("INFERENCE_START_SECONDS", "1800"))):
+            return 504, {"error": "the switch takes longer than the start time allows", "stage": "start"}
+        return answer[0]
+
+    def switch(self, given: Settings, running: Config, mid: str, profile: str) -> tuple[Settings, Config, int, dict[str, Any]]:
+        """llama-server again with only `mid` in `profile`: the old model is unloaded first
+        (the whole process group ends) and comes back if the new one fails.
+        """
+        before = control.read_active(self.paths)
+        control.write_active(self.paths, {"id": mid, "profile": profile})
+        try:
+            new_given, wanted = load(self.env, self.paths)
+        except (Invalid, json.JSONDecodeError, UnicodeError, OSError) as exc:
+            control.write_active(self.paths, before)
+            return given, running, 400, {"error": f"not a valid configuration: {exc}", "stage": "configuration"}
+        began = time.monotonic()
+        files.say(f"switching to {mid} ({profile}): unloading {', '.join(m.id for m in running.models)} first")
+        self.stop()
+        self.serving = False
+        self.stage = "files"
+        self.note(result="switching", wanted=[mid], profile=profile, **manage.describe(running))
+        try:
+            self.prepare(new_given, wanted)
+            self.start(new_given, wanted)
+            self.verify(new_given, wanted)
+        except (RuntimeError, ValueError, OSError) as exc:
+            stage, reason = self.stage, str(exc) or type(exc).__name__
+            self.stop()
+            control.write_active(self.paths, before)
+            files.say(f"{mid} failed at {stage} ({reason}); loading {', '.join(m.id for m in running.models)} again")
+            restored = True
+            try:
+                self.prepare(given, running)
+                self.start(given, running)
+                self.verify(given, running)
+            except (RuntimeError, ValueError, OSError) as again:
+                self.stop()
+                restored = False
+                reason += f"; the previous model did not come back: {again}"
+            self.serving = restored
+            self.note(result="running" if restored else "failed", reason=reason, wanted=[mid],
+                      estimated_memory=self.estimates, **manage.describe(running))  # fmt: skip
+            return given, running, 502, {"error": reason, "stage": stage, "restored": restored}
+        files.write(self.paths.applied, wanted.canonical(), 0o644)
+        previous = [m.id for m in running.models if m.id != mid]
+        control.write_held(self.paths, [*(i for i in control.read_held(self.paths) if i != mid), *previous])
+        self.serving = True
+        removed = manage.prune(wanted, self.paths, kept_files(new_given, self.paths)) if new_given.prune else []
+        self.note(result="running", removed=removed, estimated_memory=self.estimates, profile=profile,
+                  **manage.describe(wanted))  # fmt: skip
+        loaded = round(time.monotonic() - began, 1)
+        files.say(f"serving {mid} ({profile}) after {loaded} s")
+        return new_given, wanted, 200, {"id": mid, "profile": profile, "loaded_s": loaded}
 
     def control(self, given: Settings, config: Config) -> control.ControlServer | None:
         """The control API for the gateway, if a port is set (inference/control.py)."""
@@ -503,7 +592,9 @@ class Supervisor:
                               changed, scanner_of(config, self.paths), given.hub_catalog, given.hub_ruleset,
                               backend=config.engine.backend,
                               configuration=lambda entry: selected_model(given, entry), budget=config.memory_budget_mib,
-                              unified=config.unified_memory)  # fmt: skip
+                              unified=config.unified_memory,
+                              profiled=lambda entry, name: selected_model(given, entry, profile=name),
+                              switch=self.request_switch)  # fmt: skip
         store = self.tls()
         def clients() -> list[str]:
             return [v for name, v in keys.read(self.paths.keys).items() if name != keys.OWN]
@@ -589,6 +680,22 @@ class Supervisor:
                         return 1
                     self.serving = True
                     files.say(f"serving {', '.join(m.id for m in running.models)} on port {running.port}")
+            with self.pending_lock:
+                asked, self.pending = self.pending, None
+            if asked is not None:
+                mid, profile, done, answer = asked
+                try:
+                    given, running, code, body = self.switch(given, running, mid, profile)
+                except KeyboardInterrupt:
+                    answer.append((503, {"error": "the engine stops", "stage": "start", "restored": False}))
+                    done.set()
+                    self.stop()
+                    return 0
+                answer.append((code, body))
+                done.set()
+                if code != 200 and not body.get("restored", True):
+                    files.say("no model answers after the failed switch")
+                    return 1
             if controls is not None:
                 controls.control.remove_unused(running)
             self.signatures(running)

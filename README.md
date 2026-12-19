@@ -126,6 +126,13 @@ connection data**. Zorec then calls the model with the key OpsTend generated.
   <img src="docs/diagrams/opstend-light.svg" alt="OpsTend installs, updates and configures the inference or gateway container on a node of the fleet and reads its connection data; the container fills the ai-model slot; Zorec calls it over HTTPS with the generated api_key">
 </picture>
 
+OpsTend can also hand the engine a model of its own table and switch to it while the
+container keeps running: `POST /control/v1/models` with the full entry downloads and
+checks it beside the running model, and `POST /control/v1/active` with `{"id",
+"profile"}` restarts llama-server with that model, the old one unloaded first. Profiles:
+`fast` (MTP draft head, 262,144 tokens) and `long` (no draft head, up to the model's
+maximum). [Interfaces](docs/interfaces.md#full-entries-and-the-active-model).
+
 Tried with OpsTend: the engine on a CPU with a small model, and the gateway without local
 models. Connecting a running service by hand, the manifests and what OpsTend has to
 handle: [integration/opstend](integration/opstend/README.md).
