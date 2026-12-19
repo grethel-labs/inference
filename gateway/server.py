@@ -723,7 +723,20 @@ class PublicHandler(Handler):
             self.client_name = clean(model)  # for the audit line until the model is known
             if not isinstance(body.get("messages"), list) or not body["messages"]:
                 raise GatewayError(400, "messages must be a non-empty list", "messages_required")
-            source, slug, resolved = g.resolve(model)
+            if model.partition(":")[0] != "local":
+                # Decided by the name alone, before anything is resolved: the answer says nothing of
+                # what is signed in or connected, for an alias as for an id, existing or not.
+                raise GatewayError(403, "a person key uses local models only: their ids start with local:",
+                                   "model_not_allowed")  # fmt: skip
+            try:
+                source, slug, resolved = g.resolve(model)
+            except GatewayError as exc:
+                if exc.code == "model_not_found":
+                    raise GatewayError(404, f"the model {clean(model)!r} does not exist here; GET /v1/models lists them",
+                                       "model_not_found") from None
+                if exc.code == "alias_unresolved":
+                    raise GatewayError(503, f"no local model can stand for {clean(model)} now", "alias_unresolved") from None
+                raise
             self.client_name = clean(resolved)
             if source.cls != "local":
                 raise GatewayError(403, f"a person key uses local models only; {clean(resolved)} is {source.cls}",
