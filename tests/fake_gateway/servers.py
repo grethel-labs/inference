@@ -177,7 +177,7 @@ class Provider(Base):
         target = self.server.state.get("redirect")
         if target:
             self.send_response(302)
-            self.send_header("location", target + self.path)
+            self.send_header("location", target)
             self.send_header("content-length", "0")
             self.end_headers()
         return bool(target)

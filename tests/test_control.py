@@ -36,6 +36,7 @@ class ControlCase(unittest.TestCase):
 
     def connect(self) -> ssl.SSLSocket:
         context = ssl.create_default_context(cafile=str(self.store.ca))
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         plain = socket.create_connection(("127.0.0.1", self.port), timeout=10)
         return context.wrap_socket(plain, server_hostname="127.0.0.1")
 

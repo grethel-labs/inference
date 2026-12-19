@@ -444,9 +444,9 @@ class Framing(GatewayCase):
 
     def exchange(self, head: str, body: bytes, after: bytes = b"") -> bytes:
         context = ssl.create_default_context(cafile=str(self.b.ca))
-        context.check_hostname = False
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         with socket.create_connection(("127.0.0.1", self.b.s.port), timeout=10) as plain:
-            with context.wrap_socket(plain) as tls_socket:
+            with context.wrap_socket(plain, server_hostname="127.0.0.1") as tls_socket:
                 tls_socket.sendall(f"{head}content-length: {len(body)}\r\n\r\n".encode() + body + after)
                 received = b""
                 tls_socket.settimeout(3)
