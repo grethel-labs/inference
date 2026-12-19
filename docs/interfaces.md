@@ -301,7 +301,20 @@ The names are stable; what llama.cpp does with a value belongs to its build.
 `INFERENCE_TLS_KEY_FILE`, `INFERENCE_PORT`, `INFERENCE_HOST`, `INFERENCE_GO_BACK`,
 `INFERENCE_PRUNE`, `INFERENCE_START_SECONDS`, `INFERENCE_VULKAN_DEVICES`,
 `INFERENCE_MALWARE_SCAN`, `INFERENCE_CONTROL_PORT`, `INFERENCE_CONTROL_CLIENTS` (`1`:
-clients' keys may use the control API too; default `0`).
+clients' keys may use the control API too; default `0`), `INFERENCE_TRIAL` (`1`: a
+trial of a copy, see below; default `0`).
+
+**Trial of a copy** (`INFERENCE_TRIAL=1`): what an orchestrator runs on a sealed copy of
+an engine before it updates the original. The start checks the configuration and the
+model table as usual (`INFERENCE_MODELS` must name models of the table), the
+certificate and keys, then starts llama-server with no model: `GET /health` answers and
+`GET /v1/models` gives an empty list. `state/active.json` and `INFERENCE_MODELS` are not
+loaded, and nothing is downloaded (no model, no ClamAV signatures, no registry). The
+control API reads (`GET /control/v1/models` with `"trial": true`); every writing route
+answers `409` with an error that says `trial`. Nothing in the state volume changes
+except `status.json` (`"result": "trial"`): no `applied.json`, no prune, no `active.json`
+or `held.json`. Keys and certificate are made only if the copy has none, as at any start.
+
 Table-driven configuration also accepts `INFERENCE_PARALLEL`, `INFERENCE_CACHE_TYPE`,
 `INFERENCE_EMBEDDING_PLACEMENT`, `INFERENCE_EMBEDDING_LAZY`, `INFERENCE_EMBEDDING_LOAD_MODE`,
 `INFERENCE_MEMORY_BUDGET_MIB` and `INFERENCE_UNIFIED_MEMORY`. The [container settings](container.md#configuration)
