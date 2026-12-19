@@ -55,6 +55,7 @@ class PersonCase(unittest.TestCase):
         self.addCleanup(self.public.shutdown)
         context = ssl.create_default_context(cafile=str(gateway_store.ca))
         context.check_hostname = False
+        self.context = context
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                                   urllib.request.HTTPSHandler(context=context))
 
@@ -299,6 +300,68 @@ class PublicPort(PersonCase):
             status, _, headers = self.chat(key)
         self.assertNotEqual(status, 200)
         self.assertNotIn("x-fallback", headers)
+
+
+class Connection(PersonCase):
+    """A refusal before the body is read must not leave the body to be read as the next request."""
+
+    def talk(self, port: int, raw: bytes) -> bytes:
+        import socket
+
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as plain:
+            with self.context.wrap_socket(plain, server_hostname="127.0.0.1") as tls_socket:
+                tls_socket.sendall(raw)
+                got = b""
+                try:
+                    while chunk := tls_socket.recv(65536):
+                        got += chunk
+                except (TimeoutError, ssl.SSLError, ConnectionError):
+                    pass
+        return got
+
+    def smuggled(self, path: str, key: str) -> bytes:
+        inner = f"GET /v1/models HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {key}\r\n\r\n"
+        # the body itself is a whole request, as a smuggler would send it
+        evil = inner.encode()
+        head = (f"POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer gwp_wrong\r\n"
+                f"Content-Type: application/json\r\nContent-Length: {len(evil)}\r\n\r\n").encode()
+        return head + evil
+
+    def test_a_refusal_with_a_body_leaves_no_second_request_on_the_public_port(self) -> None:
+        key = self.make()["key"]
+        got = self.talk(self.port, self.smuggled("/v1/chat/completions", key))
+        self.assertEqual(got.count(b"HTTP/1.1 "), 1, got)
+        self.assertIn(b"401", got.split(b"\r\n", 1)[0])
+        self.assertIn(b"connection: close", got.lower())
+
+    def test_a_refusal_with_a_body_leaves_no_second_request_on_the_api_port(self) -> None:
+        got = self.talk(self.b.s.port, self.smuggled("/v1/chat/completions", KEY))
+        self.assertEqual(got.count(b"HTTP/1.1 "), 1, got)
+        self.assertIn(b"connection: close", got.lower())
+        got = self.talk(self.b.s.port, self.smuggled("/admin/v1/clients", KEY))
+        self.assertEqual(got.count(b"HTTP/1.1 "), 1, got)
+
+    def test_chunked_bodies_leave_no_second_request(self) -> None:
+        raw = (b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+               b"0\r\n\r\nGET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+        for port in (self.port, self.b.s.port):
+            got = self.talk(port, raw)
+            self.assertEqual(got.count(b"HTTP/1.1 "), 1, (port, got))
+            self.assertIn(b"connection: close", got.lower(), (port, got))
+
+    def test_a_body_on_a_request_that_takes_none_closes_the_connection(self) -> None:
+        evil = b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n"
+        raw = b"GET /health HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(evil) + evil
+        for port in (self.port, self.b.s.port):
+            got = self.talk(port, raw)
+            self.assertEqual(got.count(b"HTTP/1.1 "), 1, (port, got))
+
+    def test_an_honest_connection_still_serves_several_requests(self) -> None:
+        key = self.make()["key"]
+        one = (f"GET /v1/models HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {key}\r\n\r\n").encode()
+        last = one.replace(b"GET /v1/models", b"GET /health").replace(f"Authorization: Bearer {key}\r\n".encode(), b"Connection: close\r\n")
+        got = self.talk(self.port, one + one + last)
+        self.assertEqual(got.count(b"HTTP/1.1 200"), 3, got)
 
 
 class Counting(PersonCase):
