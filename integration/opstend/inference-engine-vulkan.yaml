@@ -16,7 +16,7 @@ services:
     image: ghcr.io/grethel-labs/inference:unreleased-vulkan
     ports: [{container: 9444, exposure: lan}, {container: 9446, exposure: lan}]
     volumes:
-      - {name: models, path: /data/models, backup: false}
+      - {name: models, path: /data/models, backup: false, trial: empty}
       - {name: state, path: /data/state, backup: true}
     env:
       - {name: INFERENCE_CLIENT, value: opstend}
@@ -25,6 +25,7 @@ services:
       # healthy must therefore fail instead of quietly running the previous model.
       - {name: INFERENCE_GO_BACK, value: "0"}
       - {name: INFERENCE_PRUNE, value: "1"}
+      - {name: INFERENCE_TRIAL, value: "0", trial: "1"}  # a sealed copy loads and downloads nothing
     health: {kind: tcp, port: 9444}
     cpus: 8
     memory_mb: 65536

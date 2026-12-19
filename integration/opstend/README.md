@@ -82,6 +82,12 @@ Things OpsTend has to handle that the manifest cannot say:
   `INFERENCE_GO_BACK=0`: a start that does not become healthy exits with code 1, so
   that OpsTend's own way back applies.
 - **An upgrade is a new image tag** on the same volumes; going back is the previous tag.
+- **A trial on a sealed copy loads no model.** The engine manifests declare it: the
+  setting `INFERENCE_TRIAL` has `trial: "1"` and the `models` volume `trial: empty`, so
+  OpsTend starts the copy with an empty model cache and the switch on. The copy then
+  checks its configuration, table, certificate, health and model list, and its control
+  API refuses every change (409). The fields need OpsTend with `trial` in its adapter
+  schema; the gateways have no model cache and do not declare it.
 
 ### Qwen4 and multi-file models
 

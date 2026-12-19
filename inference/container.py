@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import dataclasses
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -82,6 +83,7 @@ class Settings:
     memory_budget_mib: int | None = None
     unified_memory: bool = False
     table: Path = table.TABLE  # the model table; another one for tests or an own list
+    trial: bool = False  # INFERENCE_TRIAL: a copy that checks itself and loads, downloads and changes nothing
 
 
 def _number(env: dict[str, str], name: str, default: int | None, low: int, high: int) -> int | None:
@@ -138,7 +140,7 @@ def settings(env: dict[str, str]) -> Settings:
     devices = env.get("INFERENCE_VULKAN_DEVICES", "")
     if devices and not re.fullmatch(r"[0-9](,[0-9])*", devices):
         raise Invalid("INFERENCE_VULKAN_DEVICES: device numbers separated by commas, e.g. 0")
-    for switch in ("INFERENCE_PRUNE", "INFERENCE_GO_BACK", "INFERENCE_CONTROL_CLIENTS"):
+    for switch in ("INFERENCE_PRUNE", "INFERENCE_GO_BACK", "INFERENCE_CONTROL_CLIENTS", "INFERENCE_TRIAL"):
         if env.get(switch, "0") not in ("0", "1"):
             raise Invalid(f"{switch} is 0 or 1")
     port = _number(env, "INFERENCE_PORT", PORT, 1024, 65535)
@@ -167,6 +169,7 @@ def settings(env: dict[str, str]) -> Settings:
         tls_key=key,
         prune=env.get("INFERENCE_PRUNE", "0") == "1",
         go_back=env.get("INFERENCE_GO_BACK", "1") == "1",
+        trial=env.get("INFERENCE_TRIAL", "0") == "1",
         start_seconds=start,
         control_port=control_port,
         control_clients=env.get("INFERENCE_CONTROL_CLIENTS", "0") == "1",
@@ -288,6 +291,10 @@ def load(env: dict[str, str], paths: ContainerPaths) -> tuple[Settings, Config]:
         added = []
     added = [m for m in added if isinstance(m, str)] if isinstance(added, list) else []
     models = {**table.load(given.table), **control.custom(paths)}  # with those added from Hugging Face
+    if given.trial:
+        # The configuration and the table are checked as for a start, then nothing is loaded.
+        checked = parse(raw_config(given, engine_of(paths), models))
+        return given, dataclasses.replace(checked, models=[])
     active = control.read_active(paths)
     if active is not None and active["id"] not in models and given.config_file is None:
         files.say(f"the active model {active['id']} is not known here; starting with INFERENCE_MODELS")
@@ -366,6 +373,7 @@ class Supervisor:
         self.signing: threading.Thread | None = None
         self.estimates: dict[str, dict[str, Any]] = {}
         self.loaded_keys = b""  # the keys llama-server was started with
+        self.trial = env.get("INFERENCE_TRIAL", "0") == "1"  # no signature downloads in a trial
         self.stage = ""  # how far a start got: files, start, answer
         # A switch asked for by the control API: (id, profile, done, answer), run by process 1.
         self.pending: tuple[str, str, threading.Event, list[tuple[int, dict[str, Any]]]] | None = None
@@ -394,10 +402,27 @@ class Supervisor:
             left = certs.days_left(paths.given.cert)
             files.say(f"using the certificate that was provided ({left} days left)")
         else:
+            if given.trial:
+                self.scratch_tls()
             changed = certs.ensure(paths.tls, names_of(config))
             if changed:
                 files.say(f"new {' and '.join(changed)} for {certs.san(names_of(config))}")
         files.write(paths.presets, render.presets(config, paths))
+
+    def scratch_tls(self) -> None:
+        """A trial keeps its server certificate in memory: the copy's host name differs, and
+        the state volume stays as it was. Signed by the same authority when there is one.
+        """
+        scratch = certs.Store(self.paths.run / "trial-tls")
+        if self.paths.tls.folder == scratch.folder:
+            return
+        scratch.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for source, target in ((self.paths.tls.ca, scratch.ca), (self.paths.tls.ca_key, scratch.ca_key),
+                               (self.paths.tls.cert, scratch.cert), (self.paths.tls.key, scratch.key),
+                               (self.paths.tls.names, scratch.names)):  # fmt: skip
+            if source.exists():
+                files.write(target, source.read_text(), 0o600)
+        self.paths.tls, self.paths.cert, self.paths.key = scratch, scratch.cert, scratch.key
 
     def tls(self) -> certs.Store:
         return self.paths.given if self.paths.given.cert.exists() else self.paths.tls
@@ -461,6 +486,14 @@ class Supervisor:
             if time.monotonic() > end:
                 raise Unhealthy("the API did not answer in time")
             time.sleep(1)
+        if given.trial:
+            try:
+                listed = api.request("/v1/models", None, timeout=30)
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise Unhealthy(f"the model list does not answer: {exc}") from exc
+            if not isinstance(listed.get("data"), list):
+                raise Unhealthy("the model list does not answer")
+            return
         default = next((m for m in config.models if m.default), config.models[0])
         self.stage = "answer"
         try:
@@ -512,6 +545,9 @@ class Supervisor:
                 raise
             self.note(result="rolled_back", reason=reason, wanted=wanted["models"], estimated_memory=self.estimates, **manage.describe(old))
             return old
+        if given.trial:  # not the last good configuration, and nothing is deleted
+            self.note(result="trial", **wanted)
+            return config
         files.write(self.paths.applied, config.canonical(), 0o644)
         removed = manage.prune(config, self.paths, kept_files(given, self.paths)) if given.prune else []
         self.note(result="running", removed=removed, estimated_memory=self.estimates, **wanted)
@@ -594,7 +630,7 @@ class Supervisor:
                               configuration=lambda entry: selected_model(given, entry), budget=config.memory_budget_mib,
                               unified=config.unified_memory,
                               profiled=lambda entry, name: selected_model(given, entry, profile=name),
-                              switch=self.request_switch)  # fmt: skip
+                              switch=self.request_switch, trial=given.trial)  # fmt: skip
         store = self.tls()
         def clients() -> list[str]:
             return [v for name, v in keys.read(self.paths.keys).items() if name != keys.OWN]
@@ -608,7 +644,7 @@ class Supervisor:
         """ClamAV's signatures: at start (before any download) and then daily, beside
         the running server.
         """
-        scanner = scanner_of(config, self.paths)
+        scanner = None if self.trial else scanner_of(config, self.paths)
         busy = self.signing is not None and self.signing.is_alive()
         if scanner is None or busy or time.monotonic() - self.signed < 60:
             return

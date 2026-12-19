@@ -51,6 +51,7 @@ For both:
 | `INFERENCE_PORT`, `INFERENCE_HOST` | where it listens (9444, `0.0.0.0`) |
 | `INFERENCE_GO_BACK` | `1` (default): if a changed configuration does not come up healthy, run the last one that did. `0`: fail instead; for orchestrators that go back themselves. |
 | `INFERENCE_PRUNE` | `1`: after a healthy start, delete model files the configuration no longer names (default `0`) |
+| `INFERENCE_TRIAL` | `1`: a trial of a copy; checks configuration, table, certificate and API, loads and downloads no model and changes nothing ([interfaces](interfaces.md#environment-variables)). Default `0`. |
 | `INFERENCE_START_SECONDS` | how long the default model may take to load and answer (default 1800) |
 | `INFERENCE_VULKAN_DEVICES` | Vulkan device numbers for llama.cpp, e.g. `0`. Default: every GPU it finds; a software renderer only when named here. |
 | `INFERENCE_HUB_CATALOG` | Comma-separated approved Hugging Face repository references, e.g. `Qwen/Qwen2.5-0.5B-Instruct-GGUF` or `owner/repo@tag`. Up to ten. The control API displays the latest pinned GGUF inventory for each candidate and retains stale metadata during a registry outage. Defaults to empty. |

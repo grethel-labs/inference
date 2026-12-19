@@ -141,7 +141,8 @@ class Control:
                  backend: str = "cpu", configuration: Callable[[dict[str, Any]], dict[str, Any]] = table.model,
                  budget: int | None = None, unified: bool = False,
                  profiled: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
-                 switch: Callable[[str, str], tuple[int, dict[str, Any]]] | None = None) -> None:  # fmt: skip
+                 switch: Callable[[str, str], tuple[int, dict[str, Any]]] | None = None,
+                 trial: bool = False) -> None:  # fmt: skip
         self.paths = paths
         self.environment = environment  # the ids of INFERENCE_MODELS: not removed here
         self.gpu = gpu
@@ -161,6 +162,7 @@ class Control:
         self.profiled = profiled or (lambda entry, name: profiles.apply(table.model(entry), entry, name))
         self.switch = switch
         self.switching = False
+        self.trial = trial  # INFERENCE_TRIAL: reads only; no downloads, no changes
         self.headers: dict[str, gguf.Header] = {}  # by SHA-256: read once, locally or by ranges
         self.lock = threading.Lock()
         self.downloads: dict[str, dict[str, Any]] = {}
@@ -305,7 +307,7 @@ class Control:
         refused = {i: d for i, d in downloads.items() if d.get("state") == "failed" and i not in entries}
         scan = self.screen.scanner.describe() if self.screen.scanner else {"enabled": False}
         return {"memory_mb": limit, "gpu": self.gpu, "fixed": self.fixed, "models": listed, "refused": refused,
-                "active": read_active(self.paths),
+                "active": read_active(self.paths), "trial": self.trial,
                 "observed_memory": memory.observed(), "malware_scan": scan, "discovery": self.discovery.listed(self.verification),
                 "discovery_verification": self.verification}  # fmt: skip
 
@@ -629,6 +631,13 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": "no such endpoint"})
 
+    def _trial(self) -> bool:
+        """In a trial nothing changes: every writing route answers 409."""
+        if self.server.control.trial:
+            self._send(409, {"error": "trial: this is a copy that checks itself (INFERENCE_TRIAL=1); it changes nothing"})
+            return True
+        return False
+
     def do_POST(self) -> None:  # noqa: N802
         # The body is read first, so that a refusal reaches the client before the
         # connection closes; its size is bounded before anything is read.
@@ -640,7 +649,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         size = int(given_size)
         raw = self.rfile.read(size) if size else b""
-        if not self._allowed():
+        if not self._allowed() or self._trial():
             return
         try:
             given = json.loads(raw or b"{}")
@@ -673,7 +682,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(*self.server.control.add(mid))
 
     def do_DELETE(self) -> None:  # noqa: N802
-        if not self._allowed():
+        if not self._allowed() or self._trial():
             return
         found = re.fullmatch(r"/control/v1/models/([a-z0-9][a-z0-9._-]{0,63})", self.path)
         if found is None:
@@ -709,7 +718,8 @@ class ControlServer(ThreadingHTTPServer):
 
 
 def start(server: ControlServer) -> threading.Thread:
-    server.control.discovery.start()
+    if not server.control.trial:  # a trial reads no registries
+        server.control.discovery.start()
     thread = threading.Thread(target=server.serve_forever, daemon=True, name="control")
     thread.start()
     files.say(f"control API on port {server.server_address[1]} (pid {os.getpid()})")
