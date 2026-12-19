@@ -405,7 +405,7 @@ class ControlTest(Running):
     """The control API the gateway uses: the table, downloads and what is offered."""
 
     def setUp(self):
-        super().setUp()
+        Running.setUp(self)  # also the set-up of tests/test_model_swap.py
         (self.top / "config.json").unlink()
         del self.env["INFERENCE_CONFIG"]
 

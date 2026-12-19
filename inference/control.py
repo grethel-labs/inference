@@ -11,8 +11,14 @@ checked against the table's SHA-256 before it is used (`files.fetch`).
                                      ClamAV scans, its signatures and their age
     POST   /control/v1/models        {"id": …}: download, check, then offer it; or a GGUF file
                                      of Hugging Face: {"repository", "revision", "file",
-                                     "template"[, "id", "accept_template"]}, pinned first
-    DELETE /control/v1/models/{id}   offer it no longer and delete its files
+                                     "template"[, "id", "accept_template"]}, pinned first;
+                                     or a full table entry {"entry": {…}}: every pin compared
+                                     with the Hub, downloaded and checked, kept, not offered
+                                     and nothing restarted (`state/held.json`)
+    POST   /control/v1/active        {"id", "profile"}: llama-server restarts with only that
+                                     model and profile (fast, long); the old model is unloaded
+                                     first; kept in `state/active.json`
+    DELETE /control/v1/models/{id}   offer it no longer and delete its files (not the active one)
     GET    /control/v1/templates     the reviewed chat templates a model can be given
 
 Every file goes through inference/screen.py: checked before the download by range
@@ -31,6 +37,7 @@ import hmac
 import json
 import os
 import re
+import shutil
 import ssl
 import threading
 import time
@@ -39,7 +46,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from inference import admission, artifacts, discovery, files, malware, memory, screen, table, templates
+from inference import admission, artifacts, discovery, files, malware, memory, profiles, screen, table, templates
 from inference.config import PICKLE, Config, File, Invalid, parse_model, validate_model_settings
 from inference.render import ContainerPaths
 
@@ -78,12 +85,63 @@ def entry_files(entry: dict[str, Any]) -> list[File]:
     return parse_model(table.model(entry), table.SOURCE).files()
 
 
+def _read_list(path: Path) -> list[str]:
+    try:
+        found = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    return [i for i in found if isinstance(i, str)] if isinstance(found, list) else []
+
+
+def read_active(paths: ContainerPaths) -> dict[str, str] | None:
+    """The model and profile chosen through `POST /control/v1/active`, if any."""
+    try:
+        found = json.loads((paths.etc / "active.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if isinstance(found, dict) and isinstance(found.get("id"), str) and found.get("profile") in profiles.NAMES:
+        return {"id": found["id"], "profile": found["profile"]}
+    return None
+
+
+def write_active(paths: ContainerPaths, chosen: dict[str, str] | None) -> None:
+    if chosen is None:
+        (paths.etc / "active.json").unlink(missing_ok=True)
+    else:
+        files.write(paths.etc / "active.json", json.dumps(chosen) + "\n", 0o600)
+
+
+def read_held(paths: ContainerPaths) -> list[str]:
+    """Models whose files stay although they are not offered: downloaded for a switch, or
+    the one before the active model, until they are deleted.
+    """
+    return _read_list(paths.etc / "held.json")
+
+
+def write_held(paths: ContainerPaths, ids: list[str]) -> None:
+    files.write(paths.etc / "held.json", json.dumps(sorted(set(ids))) + "\n", 0o600)
+
+
+def pinned_files(entry: dict[str, Any]) -> list[tuple[str, str, str, str, int]]:
+    """(repository, revision, path, sha256, size) of every file an entry names."""
+    found = [(entry["repository"], entry["revision"], entry["file"], entry["sha256"], entry["size"])]
+    if "draft" in entry:
+        draft = entry["draft"]
+        found.append((entry["repository"], entry["revision"], draft["file"], draft["sha256"], draft["size"]))
+    for part in entry.get("artifacts", []):
+        found.append((part.get("repository", entry["repository"]), part.get("revision", entry["revision"]),
+                      part["file"], part["sha256"], part["size"]))  # fmt: skip
+    return found
+
+
 class Control:
     def __init__(self, paths: ContainerPaths, models: dict[str, dict[str, Any]], environment: list[str], gpu: bool,
                  fixed: bool, changed: Callable[[], None], scanner: malware.Scanner | None = None,
                  hub_catalog: tuple[discovery.Source, ...] = (), hub_ruleset: Path | None = None, *,
                  backend: str = "cpu", configuration: Callable[[dict[str, Any]], dict[str, Any]] = table.model,
-                 budget: int | None = None, unified: bool = False) -> None:  # fmt: skip
+                 budget: int | None = None, unified: bool = False,
+                 profiled: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
+                 switch: Callable[[str, str], tuple[int, dict[str, Any]]] | None = None) -> None:  # fmt: skip
         self.paths = paths
         self.environment = environment  # the ids of INFERENCE_MODELS: not removed here
         self.gpu = gpu
@@ -99,6 +157,10 @@ class Control:
         self.configuration = configuration
         self.budget = budget
         self.unified = unified
+        # The model of a profile, as the configuration takes it; the switch is done by process 1.
+        self.profiled = profiled or (lambda entry, name: profiles.apply(table.model(entry), entry, name))
+        self.switch = switch
+        self.switching = False
         self.lock = threading.Lock()
         self.downloads: dict[str, dict[str, Any]] = {}
         self.removed: set[str] = set()
@@ -127,6 +189,42 @@ class Control:
                 return found.stat().st_size
         return 0
 
+    def need(self, entry: dict[str, Any], profile: str | None = None) -> int:
+        """Bytes the model needs loaded: the engine's estimate, else its files and a fifth more."""
+        selected = parse_model(self.profiled(entry, profile) if profile else self.configuration(entry), table.SOURCE)
+        validate_model_settings(selected, self.backend, {}, self.budget)
+        estimate = memory.estimate(selected, self.backend, self.unified, {}, profile=entry.get("memory_profile"))
+        found = estimate["estimated_total_bytes"] or sum(f.size for f in selected.files()) * 6 // 5 + 512 * memory.MIB
+        return max(found, entry["needs"]["memory_mb"] * memory.MIB)
+
+    def freed(self) -> int:
+        """What unloading the active model gives back (an estimate)."""
+        chosen = read_active(self.paths)
+        mid = chosen["id"] if chosen else (self.environment[0] if self.environment else None)
+        if mid is None or mid not in self.table:
+            return 0
+        try:
+            return self.need(self.table[mid], chosen["profile"] if chosen else None)
+        except ValueError:
+            return 0
+
+    def profile_fits(self, entry: dict[str, Any], freed: int | None = None) -> dict[str, dict[str, Any]]:
+        """Per profile: its context, whether it drafts, the memory it needs and whether that fits."""
+        freed = self.freed() if freed is None else freed
+        available = profiles.mem_available()
+        found = {}
+        for name, profile in profiles.resolve(entry).items():
+            try:
+                need = self.need(entry, name)
+                problem = profiles.fit(need, self.budget, self.unified, available, freed)
+            except ValueError as exc:
+                need, problem = 0, str(exc)
+            if problem is None and entry["needs"]["gpu"] and not self.gpu:
+                problem = "needs a GPU"
+            found[name] = {**profile, "memory_mb": -(-need // memory.MIB), "fits": problem is None,
+                           **({"problem": problem} if problem else {})}  # fmt: skip
+        return found
+
     def models(self) -> dict[str, Any]:
         limit = memory_mb()
         if self.budget is not None:
@@ -136,6 +234,7 @@ class Control:
             entries = dict(self.table)
             downloads = dict(self.downloads)
         checked = self.screen.results()
+        freed = self.freed()
         listed = []
         for mid, entry in entries.items():
             needed = entry_files(entry)
@@ -165,7 +264,7 @@ class Control:
                                "required": a.required, "quantization": a.quantization or None,
                                "checks": checked.get(a.file.sha256)} for a in selected.artifacts if a.enabled],
                 "template": entry["template"], "source": f"{entry['repository']}@{entry['revision']} {entry['file']}",
-                "custom": mid not in self.base,
+                "custom": mid not in self.base, "profiles": self.profile_fits(entry, freed),
             }  # fmt: skip
             result = checked.get(entry["sha256"])
             if result:
@@ -178,6 +277,7 @@ class Control:
         refused = {i: d for i, d in downloads.items() if d.get("state") == "failed" and i not in entries}
         scan = self.screen.scanner.describe() if self.screen.scanner else {"enabled": False}
         return {"memory_mb": limit, "gpu": self.gpu, "fixed": self.fixed, "models": listed, "refused": refused,
+                "active": read_active(self.paths),
                 "observed_memory": memory.observed(), "malware_scan": scan, "discovery": self.discovery.listed(self.verification),
                 "discovery_verification": self.verification}  # fmt: skip
 
@@ -280,6 +380,105 @@ class Control:
         threading.Thread(target=self._download, args=(mid, entry), daemon=True).start()
         return 202, {"id": mid, "state": "downloading", "pinned": {"revision": commit, "sha256": sha, "size": size}}
 
+    def add_entry(self, given: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """A full table entry (OpsTend's live table): every pin compared with the Hub's
+        API, room on disk and in memory checked, then downloaded and checked like any
+        model. Kept, not offered; nothing restarts.
+        """
+        if self.fixed:
+            return 409, {"error": "a mounted configuration names the models; change it there"}
+        entry = given.get("entry")
+        if not isinstance(entry, dict):
+            return 400, {"error": "entry: a model table entry"}
+        entry = {**entry}
+        entry.setdefault("checked", {"download": time.strftime("%Y-%m-%d", time.gmtime()),
+                                     "note": "added through the control API"})  # fmt: skip
+        entry.setdefault("needs", {"memory_mb": 0, "gpu": False})
+        try:
+            table.check({"schema": 1, "models": [entry]})
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        mid = entry["id"]
+        pins = pinned_files(entry)
+        if any(not re.fullmatch(r"[0-9a-f]{40}", revision) for _, revision, *_ in pins):
+            return 400, {"error": "revision: the full commit of every file (40 hexadecimal digits), not a branch or tag"}
+        with self.lock:
+            known = self.table.get(mid)
+            if known is not None and pinned_files(known) != pins:
+                return 409, {"error": f"the id {mid!r} names other files here"}
+            if known is not None and {k: v for k, v in known.items() if k not in ("checked", "needs", "note")} != {
+                    k: v for k, v in entry.items() if k not in ("checked", "needs", "note")}:
+                return 409, {"error": f"the id {mid!r} is taken by another entry"}
+            if self.downloads.get(mid, {}).get("state") == "downloading":
+                return 202, {"id": mid, "state": "downloading", **self.downloads[mid]}
+        scans = {}
+        for repository, revision, path, sha, size in pins:
+            try:
+                if screen.hub_commit(repository, revision) != revision:
+                    return 409, {"error": f"{repository}@{revision} is not that commit on the Hub"}
+                found = screen.hub_file(repository, revision, path)
+            except RuntimeError as exc:
+                return 404, {"error": str(exc)}
+            lfs = found.get("lfs") or {}
+            if lfs.get("oid") != sha or lfs.get("size") != size:
+                return 409, {"error": f"{path}: the Hub has size {lfs.get('size')} and SHA-256 {lfs.get('oid')} at "
+                                      f"{revision}, the entry {size} and {sha}"}  # fmt: skip
+            scans[path] = screen.hub_scan(found)
+        try:
+            needed = entry_files(entry)
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        missing = sum(f.size - min(self._have(f), f.size) for f in needed if not self.paths.model_file(f.sha256).exists())
+        self.paths.models.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(self.paths.models).free
+        if missing * 105 // 100 > free:
+            return 507, {"error": f"the models volume has {free // memory.MIB} MiB free; the new files need "
+                                  f"{-(-missing // memory.MIB)} MiB and 5 % more"}  # fmt: skip
+        fits = self.profile_fits(entry)
+        if not any(p["fits"] for p in fits.values()):
+            reasons = "; ".join(f"{name}: {p.get('problem')}" for name, p in fits.items())
+            return 422, {"error": f"{mid} fits the memory in no profile ({reasons})", "profiles": fits}
+        if entry["needs"]["memory_mb"] == 0:
+            entry["needs"]["memory_mb"] = min(p["memory_mb"] for p in fits.values() if p["fits"])
+        pinned = {"revision": entry["revision"], "sha256": entry["sha256"], "size": entry["size"]}
+        with self.lock:
+            if self.downloads.get(mid, {}).get("state") == "downloading":
+                return 202, {"id": mid, "state": "downloading", "pinned": pinned}
+            self.downloads[mid] = {"state": "downloading", "pinned": pinned, "hugging_face_scan": scans}
+        threading.Thread(target=self._download, args=(mid, entry), kwargs={"offer": False}, daemon=True).start()
+        return 202, {"id": mid, "state": "downloading", "pinned": pinned}
+
+    def activate(self, given: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Checks that need nothing unloaded, then the switch by process 1."""
+        mid, name = given.get("id"), given.get("profile")
+        if self.fixed or self.switch is None:
+            return 409, {"error": "a mounted configuration names the models; change it there"}
+        if not isinstance(mid, str) or not ID.fullmatch(mid) or not isinstance(name, str):
+            return 400, {"error": "name a model and a profile: {\"id\": …, \"profile\": \"fast\" or \"long\"}"}
+        with self.lock:
+            entry = self.table.get(mid)
+            downloading = self.downloads.get(mid, {}).get("state") == "downloading"
+        if entry is None:
+            return 404, {"error": f"no model {mid!r} here; add its entry first"}
+        known = profiles.resolve(entry)
+        if name not in known:
+            return 400, {"error": f"{mid} has no profile {name!r}; it has {', '.join(known)}"}
+        fit = self.profile_fits(entry)[name]
+        if not fit["fits"]:
+            return 422, {"error": f"{mid} ({name}): {fit.get('problem')}", "stage": "fit"}
+        needed = entry_files(entry)
+        if downloading or not all(self.paths.model_file(f.sha256).exists() and self._have(f) == f.size for f in needed):
+            return 409, {"error": f"{mid} is not downloaded and checked yet"}
+        with self.lock:
+            if self.switching:
+                return 409, {"error": "a switch is running"}
+            self.switching = True
+        try:
+            return self.switch(mid, name)
+        finally:
+            with self.lock:
+                self.switching = False
+
     def templates(self) -> dict[str, Any]:
         return {"templates": [{"name": k, "for": v.get("for", ""), "source": v.get("source", "")}
                               for k, v in sorted(templates.index().items())]}  # fmt: skip
@@ -296,7 +495,7 @@ class Control:
         threading.Thread(target=self._download, args=(mid, self.table[mid]), daemon=True).start()
         return 202, {"id": mid, "state": "downloading"}
 
-    def _download(self, mid: str, entry: dict[str, Any]) -> None:
+    def _download(self, mid: str, entry: dict[str, Any], offer: bool = True) -> None:
         try:
             model = parse_model(self.configuration(entry), table.SOURCE)
             validate_model_settings(model, self.backend, {}, self.budget)
@@ -305,15 +504,19 @@ class Control:
                 raise RuntimeError(f"{mid} exceeds the {self.budget} MiB memory budget")
             artifacts.admit(model, self.paths, self.screen)
             with self.lock:
-                if mid not in self.table:  # from Hugging Face: kept with its pins
+                if mid not in self.table:  # from Hugging Face or OpsTend: kept with its pins
                     kept = {k: v for k, v in custom(self.paths).items()}
                     kept[mid] = entry
                     files.write(self.paths.etc / "custom.json", json.dumps(kept, indent=1) + "\n", 0o600)
                     self.table[mid] = entry
+                self.downloads[mid] = {"state": "done"}
+                if not offer:
+                    write_held(self.paths, [*read_held(self.paths), mid])
+                    files.say(f"{mid} was downloaded and checked; it is offered once it is made active")
+                    return
                 ids = self.added()
                 if mid not in ids and mid not in self.environment:
                     self._save([*ids, mid])
-                self.downloads[mid] = {"state": "done"}
             files.say(f"{mid} was downloaded and checked; the engine restarts to offer it")
             self.changed()
         except (OSError, RuntimeError, ValueError) as exc:
@@ -322,15 +525,20 @@ class Control:
             files.say(f"downloading {mid} failed: {exc}")
 
     def remove(self, mid: str) -> tuple[int, dict[str, Any]]:
-        if self.fixed or mid in self.environment:
+        chosen = read_active(self.paths)
+        if chosen is not None and chosen["id"] == mid:
+            return 409, {"error": f"{mid} is the active model; make another one active first"}
+        if self.fixed or (mid in self.environment and chosen is None):
             return 409, {"error": f"{mid} is set by the configuration (INFERENCE_MODELS); change it there"}
         with self.lock:
             if any(d.get("state") == "downloading" for d in self.downloads.values()):
                 return 409, {"error": "wait until the active model downloads finish"}
-            ids = self.added()
-            if mid not in ids:
+            ids, held = self.added(), read_held(self.paths)
+            if mid not in ids and mid not in held:
                 return 404, {"error": f"{mid} was not added here"}
+            offered = mid in ids
             self._save([i for i in ids if i != mid])
+            write_held(self.paths, [i for i in held if i != mid])
             if mid in custom(self.paths):
                 kept = {k: v for k, v in custom(self.paths).items() if k != mid}
                 files.write(self.paths.etc / "custom.json", json.dumps(kept, indent=1) + "\n", 0o600)
@@ -338,7 +546,8 @@ class Control:
             self.downloads.pop(mid, None)
             if mid not in self.base:
                 del self.table[mid]
-        self.changed()
+        if offered:
+            self.changed()
         return 200, {"id": mid, "offered": False}
 
 
@@ -349,6 +558,8 @@ class Control:
                 return
             wanted = {f.sha256 for model in running.models for f in model.files()}
             wanted.update(f.sha256 for mid in self.added() for f in entry_files(self.table[mid]))
+            wanted.update(f.sha256 for mid in read_held(self.paths) if mid in self.table
+                          for f in entry_files(self.table[mid]))  # fmt: skip
             for checksum in self.removed - wanted:
                 target = self.paths.model_file(checksum)
                 for path in (target, target.with_name(target.name + ".verified")):
@@ -415,10 +626,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/control/v1/admission":
             self._send(*self.server.control.verify_discovered(given))
             return
+        if self.path == "/control/v1/active":
+            self._send(*self.server.control.activate(given))
+            return
         if self.path != "/control/v1/models":
             self._send(404, {"error": "no such endpoint"})
             return
         mid = str(given.get("id", ""))
+        if "entry" in given:
+            self._send(*self.server.control.add_entry(given))
+            return
         if isinstance(given, dict) and given.get("repository"):
             self._send(*self.server.control.add_from_hub(given))
             return

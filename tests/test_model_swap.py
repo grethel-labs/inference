@@ -1,0 +1,232 @@
+"""A model handed over as a full table entry, downloaded beside the running one, and
+switched to by restarting llama-server only: the old model is unloaded before the new
+one loads, and a failed switch brings the previous model back.
+"""
+
+import hashlib
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+
+from inference import certs, control, profiles  # noqa: E402
+from inference.render import ContainerPaths  # noqa: E402
+
+import fake_hub  # noqa: E402
+import ggufmake  # noqa: E402
+import test_container  # noqa: E402
+
+NEW = ggufmake.make("new")
+MTP = ggufmake.make("mtp")
+BAD = ggufmake.make("bad", extra={"fake.fails_to_load": True})
+GIB = 2**30
+
+
+def full(mid, content, file, draft=None, **more):
+    found = {
+        "id": mid, "name": mid.upper(), "purpose": "chat", "repository": "owner/repo", "revision": fake_hub.COMMIT,
+        "file": file, "size": len(content), "sha256": hashlib.sha256(content).hexdigest(), "license": "apache-2.0",
+        "context": 4096, "context_max": 8192, "tools": False, "template": "chatml",
+        "options": {"parallel": 1, "spec-draft-n-max": 2},
+    }  # fmt: skip
+    if draft is not None:
+        found["draft"] = {"file": "mtp.gguf", "size": len(draft), "sha256": hashlib.sha256(draft).hexdigest()}
+    found.update(more)
+    return found
+
+
+class EntryFormTest(unittest.TestCase):
+    """Refusals of the entry form, in this process, with the Hub's answers made up."""
+
+    def setUp(self):
+        top = Path(tempfile.mkdtemp())
+        self.paths = ContainerPaths(top / "data", top / "engine", top / "run")
+        self.paths.etc.mkdir(parents=True)
+        self.paths.models.mkdir(parents=True)
+        self.control = control.Control(self.paths, {}, ["a"], False, False, lambda: None, budget=8192)
+        self.hub = {"new.gguf": NEW, "mtp.gguf": MTP}
+
+        def hub_file(repository, revision, path):
+            content = self.hub[path]
+            return {"path": path, "lfs": {"oid": hashlib.sha256(content).hexdigest(), "size": len(content)}}
+
+        for name, value in (("hub_file", hub_file), ("hub_commit", lambda r, v: v)):
+            patcher = mock.patch.object(control.screen, name, side_effect=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        started = mock.patch.object(control.threading.Thread, "start")
+        self.started = started.start()
+        self.addCleanup(started.stop)
+
+    def post(self, entry):
+        return self.control.add_entry({"entry": entry})
+
+    def test_accepted_with_its_pins(self):
+        status, found = self.post(full("new", NEW, "new.gguf", draft=MTP))
+        self.assertEqual(status, 202, found)
+        self.assertEqual(found["state"], "downloading")
+        self.assertEqual(found["pinned"]["sha256"], hashlib.sha256(NEW).hexdigest())
+        self.assertEqual(found["pinned"]["revision"], fake_hub.COMMIT)
+
+    def test_a_pin_that_differs_from_the_hub_is_refused(self):
+        self.hub["mtp.gguf"] = MTP + b"changed"
+        status, found = self.post(full("new", NEW, "new.gguf", draft=MTP))
+        self.assertEqual(status, 409, found)
+        self.assertIn("mtp.gguf", found["error"])
+        self.started.assert_not_called()
+
+    def test_a_branch_instead_of_a_commit_is_refused(self):
+        self.assertEqual(self.post(full("new", NEW, "new.gguf", revision="main"))[0], 400)
+
+    def test_an_entry_that_breaks_the_schema_is_refused(self):
+        self.assertEqual(self.post({**full("new", NEW, "new.gguf"), "unknown": 1})[0], 400)
+        self.assertEqual(self.control.add_entry({"entry": "x"})[0], 400)
+
+    def test_not_enough_disk(self):
+        with mock.patch.object(control.shutil, "disk_usage", return_value=mock.Mock(free=len(NEW) + len(MTP))):
+            status, found = self.post(full("new", NEW, "new.gguf", draft=MTP))
+        self.assertEqual(status, 507, found)  # the files and 5 % more
+        self.assertIn("5 %", found["error"])
+
+    def test_a_model_that_fits_no_profile(self):
+        status, found = self.post(full("new", NEW, "new.gguf", needs={"memory_mb": 9000, "gpu": False}))
+        self.assertEqual(status, 422, found)
+        self.assertIn("budget", found["error"])
+
+    def test_the_same_entry_as_the_table_is_downloaded_a_different_one_refused(self):
+        given = full("new", NEW, "new.gguf", checked="2026-12-19", needs={"memory_mb": 1024, "gpu": False})
+        self.control.table["new"] = given
+        self.control.base.add("new")
+        self.assertEqual(self.post(given)[0], 202)
+        self.assertEqual(self.post({**given, "context": 8192})[0], 409)
+
+
+class SwapTest(test_container.Running):
+    """Process 1 with its control API, a made-up Hub and the stand-in llama-server."""
+
+    setUp = test_container.ControlTest.setUp
+    control = test_container.ControlTest.control
+    wait_for = test_container.ControlTest.wait_for
+
+    def start_hub(self, **more):
+        store = certs.Store(self.top / "hub-tls")
+        certs.ensure(store, ["127.0.0.1"])
+        self.hub = fake_hub.Hub(store.cert, store.key, {"owner/repo/new.gguf": NEW, "owner/repo/mtp.gguf": MTP,
+                                                        "owner/repo/bad.gguf": BAD})  # fmt: skip
+        self.addCleanup(self.hub.close)
+        self.hub_env = {"INFERENCE_HUB": self.hub.url, "SSL_CERT_FILE": str(store.ca), "NO_PROXY": "127.0.0.1", **more}
+        self.start(**self.hub_env)
+
+    def downloaded(self, mid):
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            listed = {m["id"]: m for m in self.control("GET")[1]["models"]}
+            if mid in listed and listed[mid]["downloaded"] and listed[mid].get("download", {}).get("state") != "downloading":
+                return listed[mid]
+            if listed.get(mid, {}).get("download", {}).get("state") == "failed":
+                self.fail(listed[mid]["download"])
+            time.sleep(0.2)
+        self.fail(f"{mid} was not downloaded")
+
+    def presets(self):
+        return {m["id"]: m["preset"] for m in self.call("/v1/models")["data"]}
+
+    def test_add_without_restart_then_switch_fast_long_and_back(self):
+        self.start_hub()
+        before = self.status()
+        status, found = self.control("POST", body={"entry": full("new", NEW, "new.gguf", draft=MTP)})
+        self.assertEqual(status, 202, found)
+        listed = self.downloaded("new")
+        self.assertEqual(self.served(), ["a"])  # adding restarted nothing
+        self.assertEqual(self.status(), before)
+        self.assertEqual(set(listed["profiles"]), {"fast", "long"})
+        self.assertTrue(listed["profiles"]["fast"]["fits"])
+        self.assertEqual(listed["profiles"]["fast"]["context"], 8192)
+        self.assertIsNone(self.control("GET")[1]["active"])
+
+        status, found = self.control("POST", "/control/v1/active", {"id": "new", "profile": "fast"})
+        self.assertEqual(status, 200, found)
+        self.assertEqual((found["id"], found["profile"]), ("new", "fast"))
+        self.assertIsInstance(found["loaded_s"], float)
+        self.assertEqual(self.served(), ["new"])  # only the active model
+        preset = self.presets()["new"]
+        self.assertEqual((preset["spec-type"], preset["spec-draft-n-max"], preset["ctx-size"]), ("draft-mtp", "2", "8192"))
+        self.assertTrue(preset["model-draft"].endswith(hashlib.sha256(MTP).hexdigest() + ".gguf"))
+        self.assertEqual(preset["load-on-startup"], "true")
+        self.assertEqual(json.loads((self.state / "active.json").read_text()), {"id": "new", "profile": "fast"})
+        self.assertEqual(self.control("GET")[1]["active"], {"id": "new", "profile": "fast"})
+
+        status, found = self.control("POST", "/control/v1/active", {"id": "new", "profile": "long"})
+        self.assertEqual(status, 200, found)
+        preset = self.presets()["new"]
+        self.assertNotIn("model-draft", preset)
+        self.assertFalse([k for k in preset if k.startswith("spec-")])
+
+        # The container starts again with the active model, not INFERENCE_MODELS.
+        self.stop()
+        self.start(**self.hub_env)
+        self.assertEqual(self.served(), ["new"])
+        self.assertEqual(self.control("DELETE", "/control/v1/models/new")[0], 409)  # active
+
+        # Back to the previous one: its files were kept.
+        status, found = self.control("POST", "/control/v1/active", {"id": "a", "profile": "long"})
+        self.assertEqual(status, 200, found)
+        self.assertEqual(self.served(), ["a"])
+        status, found = self.control("DELETE", "/control/v1/models/new")
+        self.assertEqual(status, 200, found)
+        gone = [self.top / "data/models" / (hashlib.sha256(c).hexdigest() + ".gguf") for c in (NEW, MTP)]
+        end = time.monotonic() + 10
+        while any(p.exists() for p in gone) and time.monotonic() < end:
+            time.sleep(0.1)
+        self.assertFalse([p for p in gone if p.exists()])
+        self.assertEqual(self.served(), ["a"])
+
+    def test_prune_keeps_the_previous_and_the_held_models(self):
+        self.start_hub(INFERENCE_PRUNE="1")
+        self.control("POST", body={"entry": full("new", NEW, "new.gguf", draft=MTP)})
+        self.downloaded("new")
+        self.assertEqual(self.control("POST", "/control/v1/active", {"id": "new", "profile": "fast"})[0], 200)
+        self.stop()
+        self.start(**self.hub_env)
+        kept = {p.name for p in (self.top / "data/models").glob("*.gguf")}
+        for content in (test_container.GOOD_A, NEW, MTP):
+            self.assertIn(hashlib.sha256(content).hexdigest() + ".gguf", kept)
+
+    def test_a_failed_switch_brings_the_previous_model_back(self):
+        self.start_hub(INFERENCE_GO_BACK="0")
+        self.control("POST", body={"entry": full("bad", BAD, "bad.gguf")})
+        self.downloaded("bad")
+        status, found = self.control("POST", "/control/v1/active", {"id": "bad", "profile": "long"})
+        self.assertEqual(status, 502, found)
+        self.assertEqual((found["stage"], found["restored"]), ("answer", True))
+        self.assertEqual(self.served(), ["a"])
+        self.assertIsNone(self.process.poll())  # the container still runs
+        self.assertFalse((self.state / "active.json").exists())
+
+    def test_refusals_before_anything_is_unloaded(self):
+        self.start_hub()
+        cases = [({"id": "nothing", "profile": "long"}, 404), ({"id": "a", "profile": "turbo"}, 400),
+                 ({"id": "b", "profile": "fast"}, 400), ({"id": "missing", "profile": "long"}, 409),
+                 ({"id": "huge", "profile": "long"}, 422), ({}, 400)]  # fmt: skip
+        for body, wanted in cases:
+            status, found = self.control("POST", "/control/v1/active", body)
+            self.assertEqual(status, wanted, (body, found))
+            if wanted == 422:
+                self.assertEqual(found["stage"], "fit")
+        self.assertEqual(self.served(), ["a"])
+        self.assertEqual(self.control("POST", "/control/v1/active", {"id": "a"}, key="wrong" * 10)[0], 401)
+
+
+class FitInListTest(unittest.TestCase):
+    def test_unified_memory_counts_what_the_active_model_gives_back(self):
+        self.assertIsNone(profiles.fit(50 * GIB, 65536, True, 51 * GIB, 45 * GIB))
+
+
+if __name__ == "__main__":
+    unittest.main()
