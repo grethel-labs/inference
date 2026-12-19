@@ -8,6 +8,13 @@ version: "0.1.0"
 description: One OpenAI-compatible API for local models (llama.cpp on a GPU through Vulkan), your own subscriptions (ChatGPT through Codex, Gemini, Ollama) and cloud APIs with a key, with a management page.
 category: ai
 homepage: https://github.com/grethel-labs/inference
+program:
+  id: inference
+  name: Inference
+  description: "Local models, subscriptions and cloud providers through one AI gateway."
+  variant: "GPU (Vulkan)"
+  summary: "Local models run on the graphics card; subscriptions and cloud providers too."
+  order: 10
 provides: [ai-model]
 services:
   - name: gateway

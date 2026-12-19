@@ -265,5 +265,48 @@ class EngineAdapterTest(unittest.TestCase):
         self.assertEqual(adapter["uses"], [{"slot": "ai-engine", "required": False, "many": True, "service": "gateway"}])
 
 
+ORDER = {
+    "inference-gateway-vulkan.yaml": (10, False),
+    "inference-gateway.yaml": (20, False),
+    "inference-gateway-remote.yaml": (30, False),
+    "adapter-vulkan.yaml": (40, False),
+    "adapter.yaml": (50, False),
+    "inference-engine-vulkan.yaml": (60, True),
+    "inference-engine.yaml": (70, True),
+}
+
+
+@unittest.skipIf(yaml is None and not os.environ.get("CI"), "needs PyYAML and jsonschema (tests/requirements.txt)")
+class ProgramTest(unittest.TestCase):
+    """All seven adapters are variants of one OpsTend program (docs/design-app-shop.md)."""
+
+    def setUp(self):
+        self.schema = json.loads((FOLDER / "adapter.schema.json").read_text())
+        self.adapters = {name: yaml.safe_load((FOLDER / name).read_text()) for name in ORDER}
+
+    def test_every_adapter_is_a_variant_of_the_inference_program(self):
+        for name, (order, part) in ORDER.items():
+            block = self.adapters[name]["program"]
+            self.assertEqual(block["id"], "inference", name)
+            self.assertEqual(block["order"], order, name)
+            self.assertEqual(block.get("part", False), part, name)
+            self.assertRegex(block["id"], r"^[a-z0-9][a-z0-9-]{0,39}$")
+            self.assertTrue(1 <= len(block["variant"]) <= 40, name)
+            self.assertTrue(0 < len(block["summary"]) <= 160 and "\n" not in block["summary"], name)
+            self.assertLessEqual(set(block), {"id", "name", "description", "variant", "summary", "order", "part"}, name)
+            errors = list(jsonschema.Draft202012Validator(self.schema).iter_errors(self.adapters[name]))
+            self.assertEqual([e.message for e in errors], [], name)
+
+    def test_variants_are_distinct_and_the_program_is_named_by_the_first(self):
+        labels = [a["program"]["variant"] for a in self.adapters.values()]
+        self.assertEqual(len(set(labels)), len(labels))
+        self.assertEqual(len({a["program"]["order"] for a in self.adapters.values()}), len(self.adapters))
+        first = self.adapters["inference-gateway-vulkan.yaml"]["program"]
+        self.assertEqual(first["name"], "Inference")
+        self.assertEqual(
+            first["description"], "Local models, subscriptions and cloud providers through one AI gateway."
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
