@@ -6,6 +6,8 @@
   "DELETE /admin/v1/emergency/grants/{name}",
   "DELETE /admin/v1/emergency/grants/{name}/{alias}",
   "DELETE /admin/v1/local/models/{id}",
+  "DELETE /admin/v1/person-keys",
+  "DELETE /admin/v1/person-keys/{id}",
   "DELETE /admin/v1/session",
   "GET /admin/v1/clients",
   "GET /admin/v1/connections",
@@ -17,6 +19,7 @@
   "GET /admin/v1/local/templates",
   "GET /admin/v1/models",
   "GET /admin/v1/openapi.json",
+  "GET /admin/v1/person-keys",
   "GET /admin/v1/status",
   "GET /admin/v1/subscriptions",
   "GET /health",
@@ -35,6 +38,7 @@
   "POST /admin/v1/models/{id}/load",
   "POST /admin/v1/models/{id}/settings",
   "POST /admin/v1/models/{id}/unload",
+  "POST /admin/v1/person-keys",
   "POST /admin/v1/session",
   "POST /admin/v1/subscriptions/{backend}/code",
   "POST /admin/v1/subscriptions/{backend}/sign-in",
@@ -72,10 +76,12 @@
   "invalid_model",
   "invalid_models",
   "invalid_name",
+  "invalid_person",
   "invalid_request",
   "invalid_scope",
   "invalid_settings",
   "invalid_url",
+  "key_exists",
   "messages_required",
   "method_not_allowed",
   "model_hidden",
@@ -91,10 +97,13 @@
   "not_signed_in",
   "provider_not_approved",
   "quota_exhausted",
+  "rate_limited",
   "request_too_large",
   "sign_in_failed",
   "timeout",
+  "tokens_exhausted",
   "too_many_clients",
+  "too_many_keys",
   "tools_unsupported",
   "unknown_backend",
   "unknown_catalog",
@@ -415,7 +424,10 @@
   "GATEWAY_HOST",
   "GATEWAY_KEY_SCOPE",
   "GATEWAY_NAMES",
+  "GATEWAY_PERSON_RATE",
+  "GATEWAY_PERSON_TOKENS_DAY",
   "GATEWAY_PORT",
+  "GATEWAY_PUBLIC_PORT",
   "GATEWAY_QUEUE",
   "GATEWAY_SECRET_KEY",
   "GATEWAY_SECRET_KEY_FILE",
@@ -689,6 +701,16 @@
      "env": "GATEWAY_BACKENDS",
      "service": "gateway"
     },
+    "person_rate": {
+     "type": "number",
+     "env": "GATEWAY_PERSON_RATE",
+     "service": "gateway"
+    },
+    "person_tokens_day": {
+     "type": "number",
+     "env": "GATEWAY_PERSON_TOKENS_DAY",
+     "service": "gateway"
+    },
     "api_key": {
      "type": "secret",
      "env": "GATEWAY_API_KEY",
@@ -773,7 +795,8 @@
    "services": {
     "gateway": {
      "ports": [
-      9445
+      9445,
+      9447
      ],
      "volumes": {
       "gateway-state": "/data/state",
@@ -925,6 +948,16 @@
      "env": "GATEWAY_BACKENDS",
      "service": "gateway"
     },
+    "person_rate": {
+     "type": "number",
+     "env": "GATEWAY_PERSON_RATE",
+     "service": "gateway"
+    },
+    "person_tokens_day": {
+     "type": "number",
+     "env": "GATEWAY_PERSON_TOKENS_DAY",
+     "service": "gateway"
+    },
     "api_key": {
      "type": "secret",
      "env": "GATEWAY_API_KEY",
@@ -1009,7 +1042,8 @@
    "services": {
     "gateway": {
      "ports": [
-      9445
+      9445,
+      9447
      ],
      "volumes": {
       "gateway-state": "/data/state",
@@ -1062,6 +1096,16 @@
     "subscriptions": {
      "type": "string",
      "env": "GATEWAY_BACKENDS",
+     "service": "gateway"
+    },
+    "person_rate": {
+     "type": "number",
+     "env": "GATEWAY_PERSON_RATE",
+     "service": "gateway"
+    },
+    "person_tokens_day": {
+     "type": "number",
+     "env": "GATEWAY_PERSON_TOKENS_DAY",
      "service": "gateway"
     },
     "api_key": {
@@ -1143,7 +1187,8 @@
    "services": {
     "gateway": {
      "ports": [
-      9445
+      9445,
+      9447
      ],
      "volumes": {
       "gateway-state": "/data/state",

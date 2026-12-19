@@ -103,6 +103,10 @@ subscriptions signed in through the official tools, and cloud APIs with a key. M
 name their source (`local:qwen3.5-4b`, `codex:default`).
 [docs/gateway.md](docs/gateway.md).
 
+For people outside the fleet there is a second port (`GATEWAY_PUBLIC_PORT`, off unless set): it
+takes only **person keys** and serves the local models alone, with a rate and a daily token
+limit per key and an audit line per request ([docs/gateway.md](docs/gateway.md#person-keys-and-the-public-port)).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/gateway-dark.svg">
   <img src="docs/diagrams/gateway-light.svg" alt="A client calls the gateway on port 9445 with one key; the gateway reaches the engine in the application network, the signed-in Codex, Antigravity and Ollama tools, and cloud APIs through the allowlist proxy">

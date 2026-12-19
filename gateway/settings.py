@@ -77,6 +77,9 @@ class Settings:
     ollama_catalog: str
     google_settings: str
     passed_env: dict[str, str] = field(default_factory=dict)
+    public_port: int | None = None  # the port of the public entry (person keys, local models); None: not served
+    person_rate: int = 30  # requests a minute per person key
+    person_tokens_day: int = 2_000_000  # tokens a day per person key
 
     @property
     def state(self) -> Path:
@@ -174,6 +177,10 @@ def load(env: dict[str, str] | None = None, need_key: bool = True) -> Settings:
     backends = tuple(b.strip() for b in env.get("GATEWAY_BACKENDS", ",".join(BACKENDS)).split(",") if b.strip())
     if not set(backends) <= set(BACKENDS):
         raise Invalid(f"GATEWAY_BACKENDS: some of {', '.join(BACKENDS)}, separated by commas, or empty for none")
+    port = _number(env, "GATEWAY_PORT", PORT, 1024, 65535)
+    public = _number(env, "GATEWAY_PUBLIC_PORT", 0, 1024, 65535) or None
+    if public == port:
+        raise Invalid("GATEWAY_PUBLIC_PORT must differ from GATEWAY_PORT: the management API must not be on the public port")
     opt = Path(env.get("GATEWAY_OPT", "/opt/gateway"))
     agy = env.get("GATEWAY_AGY", "")
     return Settings(
@@ -184,7 +191,7 @@ def load(env: dict[str, str] | None = None, need_key: bool = True) -> Settings:
         key_scope=scopes["GATEWAY_KEY_SCOPE"],
         engines=engines,
         names=names,
-        port=_number(env, "GATEWAY_PORT", PORT, 1024, 65535),
+        port=port,
         host=env.get("GATEWAY_HOST", "0.0.0.0"),  # noqa: S104 - the runtime decides who can reach it
         data=Path(env.get("GATEWAY_DATA", "/data")),
         opt=opt,
@@ -198,4 +205,7 @@ def load(env: dict[str, str] | None = None, need_key: bool = True) -> Settings:
         ollama_catalog=env.get("GATEWAY_OLLAMA_CATALOG", "https://ollama.com/api/tags"),
         google_settings=env.get("GATEWAY_GOOGLE_SETTINGS", GOOGLE_SETTINGS),
         passed_env={k: env[k] for k in PASS_ON if k in env},
+        public_port=public,
+        person_rate=_number(env, "GATEWAY_PERSON_RATE", 30, 1, 100_000),
+        person_tokens_day=_number(env, "GATEWAY_PERSON_TOKENS_DAY", 2_000_000, 1, 10**12),
     )

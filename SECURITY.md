@@ -40,7 +40,11 @@ A client's key opens only the model API (the shared key, or the key of a named c
 kept as a hash, compared in constant time, switched off at once and never shown again),
 the admin password only the management API and page (the checks try every route with
 each wrong credential, and with a client key); keys of cloud
-connections are encrypted at rest and never shown again; sign-ins of the subscription
+connections are encrypted at rest and never shown again; the public port
+(`GATEWAY_PUBLIC_PORT`, off unless set) takes person keys alone (same hashing; one answer for every
+wrong key), serves local models only, never a subscription or cloud model, has no management API and
+no page, limits requests and tokens per key and writes an audit line without the prompt
+([docs/gateway.md](docs/gateway.md#person-keys-and-the-public-port)); sign-ins of the subscription
 tools stay in the gateway's state volume, readable by the gateway's user only; every
 connection out goes through the application's allowlist proxy. Nothing of a request for a
 local model goes elsewhere unless a person allowed it for that client and model

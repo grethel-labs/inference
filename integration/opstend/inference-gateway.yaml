@@ -12,11 +12,15 @@ provides: [ai-model]
 services:
   - name: gateway
     image: ghcr.io/grethel-labs/inference-gateway:unreleased
-    ports: [{container: 9445, exposure: lan}]
+    ports:
+      - {container: 9445, exposure: lan}
+      # Person keys, local models only: OpsTend publishes it on the public entry when asked (no hostname here).
+      - {container: 9447, exposure: public}
     volumes:
       - {name: gateway-state, path: /data/state, backup: true}
       - {name: gateway-tools, path: /data/tools, backup: false}
     env:
+      - {name: GATEWAY_PUBLIC_PORT, value: "9447"}
       - {name: GATEWAY_ENGINE_URL, value: "https://engine:9444"}
     health: {kind: tcp, port: 9445}
     cpus: 2
@@ -101,6 +105,20 @@ settings:
     env: GATEWAY_BACKENDS
     service: gateway
     help: Which of codex, gemini and ollama are offered for signing in, separated by commas; empty for none.
+  - name: person_rate
+    label: Requests a minute per person key
+    type: number
+    default: "30"
+    env: GATEWAY_PERSON_RATE
+    service: gateway
+    help: The public port (9447, person keys, local models only) answers 429 to a key past this many requests in a minute.
+  - name: person_tokens_day
+    label: Tokens a day per person key
+    type: number
+    default: "2000000"
+    env: GATEWAY_PERSON_TOKENS_DAY
+    service: gateway
+    help: Past this many tokens in a UTC day a person key is answered with 429 until midnight.
   - name: api_key
     label: API key for clients
     type: secret
@@ -158,6 +176,7 @@ network:
     - openrouter.ai
 tests:
   - {name: The API port accepts connections, service: gateway, port: 9445, path: tcp}
+  - {name: The public port accepts connections, service: gateway, port: 9447, path: tcp}
 actions:
   - id: connection
     label: Show the connection data

@@ -137,7 +137,14 @@ class GatewayAdapterTest(unittest.TestCase):
             published = [(s["name"], p["container"]) for s in adapter["services"] for p in s["ports"]
                          if p.get("exposure") == "lan"]  # fmt: skip
             self.assertEqual(published, [("gateway", gateway_settings.PORT)], name)  # exactly one port on the LAN
-            self.assertFalse([p for s in adapter["services"] for p in s["ports"] if p.get("exposure") == "public"])
+            # The public port (person keys, local models only) is declared without a hostname: nothing is published by itself.
+            public = [(s["name"], p["container"], p.get("hostname")) for s in adapter["services"] for p in s["ports"]
+                      if p.get("exposure") == "public"]  # fmt: skip
+            self.assertEqual(public, [("gateway", 9447, None)], name)
+            gateway_env = {e["name"]: e.get("value") for e in services["gateway"].get("env", [])}
+            self.assertEqual(gateway_env.get("GATEWAY_PUBLIC_PORT"), "9447", name)
+            wired = {s["env"] for s in adapter["settings"] if s.get("service") == "gateway"}
+            self.assertLessEqual({"GATEWAY_PERSON_RATE", "GATEWAY_PERSON_TOKENS_DAY"}, wired, name)
             for service in adapter["services"]:
                 self.assertTrue(NEXT.fullmatch(service["image"]), f"{name}: {service['image']}")
                 self.assertEqual("-gateway" in service["image"], service["name"] == "gateway")

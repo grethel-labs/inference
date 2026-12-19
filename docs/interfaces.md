@@ -12,6 +12,7 @@ on purpose.
 | --- | --- | --- | --- |
 | Model API of the engine | port 9444, HTTPS | OpenAI's Chat Completions, Models and Embeddings API; Anthropic's Messages API (both as llama.cpp's server implements them); Prometheus text format for `/metrics` | [Model API of the engine](#model-api-of-the-engine) |
 | Model API of the gateway | port 9445, HTTPS, `/v1/` | OpenAI's Chat Completions and Models API, OpenAI's error object | [gateway.md](gateway.md#the-model-api-the-clients-key) |
+| Public model API of the gateway | `GATEWAY_PUBLIC_PORT` (OpsTend adapters: 9447), HTTPS, `/v1/models` and `/v1/chat/completions` | As the model API, for person keys (`gwp_`) and local models only; 401 for any other key, 429 with `Retry-After` past the limits | [gateway.md](gateway.md#person-keys-and-the-public-port) |
 | Management API of the gateway | port 9445, `/admin/v1/` | OpenAPI 3.1 ([gateway/openapi.json](../gateway/openapi.json), served at `/admin/v1/openapi.json`) | [gateway.md](gateway.md#the-management-api-the-admin-password) |
 | Management page of the gateway | port 9445, `/ui/` | HTML with a Content Security Policy (W3C CSP Level 3), cookies per RFC 6265 with `SameSite=Strict` | [gateway.md](gateway.md#the-management-api-the-admin-password) |
 | Control API of the engine | `INFERENCE_CONTROL_PORT`, HTTPS | JSON over HTTP (RFC 8259, RFC 9110) | [Control API of the engine](#control-api-of-the-engine) |
@@ -99,6 +100,7 @@ The model API (`GET /v1/models`, `POST /v1/chat/completions`; `/models` and
 `/admin/v1/subscriptions/{backend}/sign-out`, `GET`/`POST /admin/v1/connections`,
 `GET /admin/v1/connections/presets`, `DELETE /admin/v1/connections/{id}`,
 `GET`/`POST /admin/v1/clients`, `DELETE /admin/v1/clients/{name}` (keys of named clients),
+`GET`/`POST /admin/v1/person-keys`, `DELETE /admin/v1/person-keys/{id}`, `DELETE /admin/v1/person-keys?person=` (keys of people, [gateway.md](gateway.md#person-keys-and-the-public-port)),
 `GET`/`POST /admin/v1/emergency`, `POST /admin/v1/emergency/providers`,
 `POST /admin/v1/emergency/grants`, `DELETE /admin/v1/emergency/grants/{name}`,
 `DELETE /admin/v1/emergency/grants/{name}/{alias}`, `POST /admin/v1/emergency/approve`
@@ -107,7 +109,7 @@ The model API (`GET /v1/models`, `POST /v1/chat/completions`; `/models` and
 
 Each route takes exactly one kind of credential: `/v1/` a client's key (the shared
 `GATEWAY_API_KEY`, or the key of a named client, [gateway.md](gateway.md#client-keys)), `/admin/v1/` the admin password (`GATEWAY_ADMIN_PASSWORD`) or the
-page's session; `GET /health`, `GET /admin/v1/openapi.json` and the session itself need
+page's session, the public port a person key alone; `GET /health`, `GET /admin/v1/openapi.json` and the session itself need
 none. The checks try every route of the OpenAPI document without a credential and with
 each wrong one.
 
@@ -119,6 +121,9 @@ with the HTTP status. The message says what to do; the `code` is stable:
 | `invalid_api_key`, `invalid_admin_password` | 401 | the credential is missing, wrong or (a client key) switched off; the words are the same for all |
 | `csrf` | 403 | a change through the page's session without the header `X-Gateway-UI: 1` |
 | `model_not_allowed` | 403 | the key's scope (at most `GATEWAY_KEY_SCOPE`) does not reach the model's class |
+| `rate_limited`, `tokens_exhausted` | 429 | a person key past its requests a minute or its tokens a day (public port); `Retry-After` says when |
+| `key_exists` | 409 | a person has a key of that name |
+| `invalid_person`, `too_many_keys` | 400 | a person that is not 1 to 64 letters, digits, `.`, `_`, `@` or `-`; 20 keys of one person, 5,000 in all |
 | `client_exists` | 409 | a client key of that name exists; switch it off first |
 | `invalid_name`, `too_many_clients` | 400 | a client name that is not 1 to 63 small letters, digits or `-`; 500 client keys exist |
 | `model_required`, `messages_required`, `invalid_model`, `invalid_scope`, `invalid_json`, `invalid_request` | 400 | the request is incomplete or malformed |
@@ -258,7 +263,8 @@ describe their values.
 `GATEWAY_ENGINE_URL`, `GATEWAY_ENGINE_KEY` or `GATEWAY_ENGINE_KEY_FILE`,
 `GATEWAY_ENGINE_CONTROL_PORT`, `GATEWAY_DEFAULT_SCOPE`, `GATEWAY_KEY_SCOPE`,
 `GATEWAY_BACKENDS`, `GATEWAY_TIMEOUT`, `GATEWAY_QUEUE`, `GATEWAY_PORT` (9445),
-`GATEWAY_HOST` (`0.0.0.0`), `GATEWAY_DATA` (`/data`). Further engines, as OpsTend names
+`GATEWAY_HOST` (`0.0.0.0`), `GATEWAY_DATA` (`/data`), `GATEWAY_PUBLIC_PORT` (off), `GATEWAY_PERSON_RATE` (30),
+`GATEWAY_PERSON_TOKENS_DAY` (2000000). Further engines, as OpsTend names
 them, for n = 1 to 99: `OPSTEND_AI_ENGINE_n_URL`, `_TOKEN`, `_CA_FILE`, `_NAME`,
 `_CONTROL_PORT`.
 
@@ -293,8 +299,8 @@ the action ids, the services' ports and volume paths.
 | Manifest (id) | Settings | Actions |
 | --- | --- | --- |
 | `adapter.yaml`, `adapter-vulkan.yaml` (`inference`, `inference-vulkan`) | `model`, `names`, `context`, `malware_scan`, `api_key` | `connection` |
-| `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `hub_catalog`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama`, `client-key-add`, `client-key-revoke`, `emergency-status`, `emergency-on`, `emergency-off` |
-| `inference-gateway-remote.yaml` (`inference-gateway-remote`) | `names`, `default_scope`, `key_scope`, `subscriptions`, `api_key`, `admin_password`, `secret_key` | as above |
+| `inference-gateway.yaml`, `inference-gateway-vulkan.yaml` (`inference-gateway`, `inference-gateway-vulkan`) | `names`, `local_model`, `context`, `hub_catalog`, `malware_scan`, `default_scope`, `key_scope`, `subscriptions`, `person_rate`, `person_tokens_day`, `api_key`, `admin_password`, `secret_key`, `engine_key` | `connection`, `sign-in-status`, `sign-in-codex`, `sign-in-gemini`, `sign-in-ollama`, `sign-out-codex`, `sign-out-gemini`, `sign-out-ollama`, `client-key-add`, `client-key-revoke`, `emergency-status`, `emergency-on`, `emergency-off` |
+| `inference-gateway-remote.yaml` (`inference-gateway-remote`) | `names`, `default_scope`, `key_scope`, `subscriptions`, `person_rate`, `person_tokens_day`, `api_key`, `admin_password`, `secret_key` | as above |
 | `inference-engine.yaml`, `inference-engine-vulkan.yaml` (`inference-engine`, `inference-engine-vulkan`) | `model`, `names`, `context`, `hub_catalog`, `malware_scan`, `gateway_models`, `api_key` | `connection`, `client-key-add`, `client-key-revoke` |
 
 The Vulkan manifests also expose `parallel`, `cache_type`, `embedding_placement`,
