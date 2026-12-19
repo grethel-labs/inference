@@ -259,9 +259,14 @@ class PublicPort(PersonCase):
         for model in ("codex:gpt-5", "codex:default", "subscription:high", "cloud:high", "cloud:low", "openai:gpt-5",
                       "gemini:default"):  # fmt: skip
             status, found, _ = self.chat(key, model=model)
-            self.assertIn(status, (403, 404, 503), (model, found))
-            self.assertNotEqual(status, 200)
+            self.assertEqual((status, found["error"]["code"]), (403, "model_not_allowed"), model)
         self.assertEqual(self.b.engine_requests() if hasattr(self.b, "engine_requests") else 0, 0)
+
+    def test_a_missing_local_model_does_not_point_to_other_scopes(self) -> None:
+        key = self.make()["key"]
+        status, found, _ = self.chat(key, model="local:nope")
+        self.assertEqual((status, found["error"]["code"]), (404, "model_not_found"))
+        self.assertNotIn("scope", found["error"]["message"])
 
     def test_a_subscription_model_that_is_signed_in_is_still_refused(self) -> None:
         """Even a model that works with the shared key is not offered to a person."""
