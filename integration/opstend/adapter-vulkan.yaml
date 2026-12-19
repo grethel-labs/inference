@@ -28,7 +28,7 @@ settings:
   - name: model
     label: Model
     type: select
-    options: [qwen3.6-35b-a3b, qwen3.5-4b, qwen3-0.6b, qwen4-35b-a3b, qwen4-35b-a3b-q8-ple]
+    options: [qwen3.6-35b-a3b, qwen3.5-4b, qwen3-0.6b, qwen4-35b-a3b, qwen4-35b-a3b-q8-ple, qwen4-35b-a3b-uncensored]
     default: qwen3.6-35b-a3b
     required: true
     env: INFERENCE_MODELS

@@ -109,6 +109,16 @@ embedding bytes. The engine receives the reviewed Qwen4 template and uses the
 verified embedding file even though its source filename ends in `.gguf_file`.
 See [Unsloth's pinned embedding table notes](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/3260a77d6f04ad2a5b227b1915b6a1d148140fad/engram/README.md).
 
+`qwen4-35b-a3b-uncensored` is OpenUncensored's abliterated Qwen4 35B-A3B in Q4_K_M
+(36.0 GB, architecture `qwen4exp`). Its n-gram embedding table is inside the main file:
+the tensor `per_layer_token_embd.weight`, Q5_0, 14.1 GB, the same name as in the
+external tables, so `embedding_table` keeps it on the CPU, mapped and read lazily. The
+MTP draft head is a separate file (`mtp-…-Q4_K_M.gguf`, 1.3 GB, one `nextn` block) given
+as `draft`; the profile `fast` runs it with `spec-type = draft-mtp`, `long` leaves it out.
+Both files carry their own chat template; the reviewed `qwen4` template is used instead.
+Removing refusals from the weights does not change what a client may do: the
+application that uses the model decides that.
+
 The check record is reused while the file remains the same regular file with
 unchanged size, timestamps and inode. A changed file goes through admission again.
 Paths in `shard` and tensor overrides are generated from the configuration. The

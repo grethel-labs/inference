@@ -107,6 +107,26 @@ class EntryFormTest(unittest.TestCase):
         self.assertEqual(self.post({**given, "context": 8192})[0], 409)
 
 
+class SharedFileTest(unittest.TestCase):
+    def test_deleting_one_of_two_entries_keeps_their_shared_file(self):
+        top = Path(tempfile.mkdtemp())
+        paths = ContainerPaths(top / "data", top / "engine", top / "run")
+        paths.etc.mkdir(parents=True)
+        paths.models.mkdir(parents=True)
+        one = full("one", NEW, "new.gguf", checked="2026-12-19", needs={"memory_mb": 1024, "gpu": False})
+        two = {**one, "id": "two", "draft": {"file": "mtp.gguf", "size": len(MTP), "sha256": hashlib.sha256(MTP).hexdigest()}}
+        for content in (NEW, MTP):
+            paths.model_file(hashlib.sha256(content).hexdigest()).write_bytes(content)
+        own = control.Control(paths, {"one": one, "two": two}, [], False, False, lambda: None)
+        control.write_active(paths, {"id": "a", "profile": "long"})
+        control.write_held(paths, ["one", "two"])
+        self.assertEqual(own.remove("two")[0], 200)
+        own.remove_unused(mock.Mock(models=[]))
+        self.assertTrue(paths.model_file(hashlib.sha256(NEW).hexdigest()).exists())  # still one's
+        self.assertFalse(paths.model_file(hashlib.sha256(MTP).hexdigest()).exists())
+        self.assertEqual(control.read_held(paths), ["one"])
+
+
 class SwapTest(test_container.Running):
     """Process 1 with its control API, a made-up Hub and the stand-in llama-server."""
 

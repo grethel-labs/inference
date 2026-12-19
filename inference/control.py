@@ -46,7 +46,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from inference import admission, artifacts, discovery, files, malware, memory, profiles, screen, table, templates
+from inference import admission, artifacts, discovery, files, gguf, malware, memory, profiles, screen, table, templates
 from inference.config import PICKLE, Config, File, Invalid, parse_model, validate_model_settings
 from inference.render import ContainerPaths
 
@@ -161,6 +161,7 @@ class Control:
         self.profiled = profiled or (lambda entry, name: profiles.apply(table.model(entry), entry, name))
         self.switch = switch
         self.switching = False
+        self.headers: dict[str, gguf.Header] = {}  # by SHA-256: read once, locally or by ranges
         self.lock = threading.Lock()
         self.downloads: dict[str, dict[str, Any]] = {}
         self.removed: set[str] = set()
@@ -189,13 +190,38 @@ class Control:
                 return found.stat().st_size
         return 0
 
-    def need(self, entry: dict[str, Any], profile: str | None = None) -> int:
-        """Bytes the model needs loaded: the engine's estimate, else its files and a fifth more."""
+    def header(self, file: File, remote: bool = False) -> gguf.Header | None:
+        """A model file's GGUF header: from the disk, or (`remote`) by range requests."""
+        if file.sha256 in self.headers:
+            return self.headers[file.sha256]
+        found = None
+        try:
+            path = self.paths.model_file(file.sha256)
+            if path.exists():
+                with path.open("rb") as fh:
+                    found = gguf.parse(gguf.file_prefix(fh))
+            elif remote:
+                found = gguf.parse(screen.remote_prefix(file.url, file.size)[0])
+        except (OSError, RuntimeError, ValueError, gguf.Incomplete):
+            return None
+        if found is not None:
+            self.headers[file.sha256] = found
+        return found
+
+    def need(self, entry: dict[str, Any], profile: str | None = None, remote: bool = False) -> tuple[int, int]:
+        """Bytes the model needs loaded, in all and without what stays mapped and is read
+        lazily (page cache the host can take back): the engine's estimate, else its files
+        and a fifth more.
+        """
         selected = parse_model(self.profiled(entry, profile) if profile else self.configuration(entry), table.SOURCE)
         validate_model_settings(selected, self.backend, {}, self.budget)
-        estimate = memory.estimate(selected, self.backend, self.unified, {}, profile=entry.get("memory_profile"))
+        primary = [selected.model, *(a.file for a in selected.active("shard"))]
+        headers = {f: h for f in primary if (h := self.header(f, remote)) is not None}
+        estimate = memory.estimate(selected, self.backend, self.unified, {}, headers if len(headers) == len(primary) else None,
+                                   profile=entry.get("memory_profile"))  # fmt: skip
         found = estimate["estimated_total_bytes"] or sum(f.size for f in selected.files()) * 6 // 5 + 512 * memory.MIB
-        return max(found, entry["needs"]["memory_mb"] * memory.MIB)
+        found = max(found, entry["needs"]["memory_mb"] * memory.MIB)
+        return found, found - estimate["lazy_embedding_bytes"]
 
     def freed(self) -> int:
         """What unloading the active model gives back (an estimate)."""
@@ -204,19 +230,21 @@ class Control:
         if mid is None or mid not in self.table:
             return 0
         try:
-            return self.need(self.table[mid], chosen["profile"] if chosen else None)
+            return self.need(self.table[mid], chosen["profile"] if chosen else None)[1]
         except ValueError:
             return 0
 
-    def profile_fits(self, entry: dict[str, Any], freed: int | None = None) -> dict[str, dict[str, Any]]:
+    def profile_fits(self, entry: dict[str, Any], freed: int | None = None,
+                     remote: bool = False) -> dict[str, dict[str, Any]]:  # fmt: skip
         """Per profile: its context, whether it drafts, the memory it needs and whether that fits."""
         freed = self.freed() if freed is None else freed
         available = profiles.mem_available()
         found = {}
         for name, profile in profiles.resolve(entry).items():
             try:
-                need = self.need(entry, name)
-                problem = profiles.fit(need, self.budget, self.unified, available, freed)
+                need, resident = self.need(entry, name, remote)
+                problem = profiles.fit(need, self.budget, False, None, 0) or profiles.fit(
+                    resident, None, self.unified, available, freed)
             except ValueError as exc:
                 need, problem = 0, str(exc)
             if problem is None and entry["needs"]["gpu"] and not self.gpu:
@@ -434,7 +462,7 @@ class Control:
         if missing * 105 // 100 > free:
             return 507, {"error": f"the models volume has {free // memory.MIB} MiB free; the new files need "
                                   f"{-(-missing // memory.MIB)} MiB and 5 % more"}  # fmt: skip
-        fits = self.profile_fits(entry)
+        fits = self.profile_fits(entry, remote=True)
         if not any(p["fits"] for p in fits.values()):
             reasons = "; ".join(f"{name}: {p.get('problem')}" for name, p in fits.items())
             return 422, {"error": f"{mid} fits the memory in no profile ({reasons})", "profiles": fits}
