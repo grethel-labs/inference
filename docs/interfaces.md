@@ -23,7 +23,7 @@ on purpose.
 | Environment | the images | POSIX environment; `NAME_FILE` for secrets, the convention of Docker's official images | [below](#environment-variables) |
 | Model table | [models/table.json](../models/table.json) | JSON, `schema: 1` | [below](#model-table) |
 | Model files | downloads | GGUF (ggml's format specification), pinned by SHA-256 (FIPS 180-4) | [model-files.md](model-files.md) |
-| OpsTend adapters | [integration/opstend/](../integration/opstend/) | OpsTend's adapter manifest ([adapter.schema.json](../integration/opstend/adapter.schema.json), from OpsTend 0.36.0) and its `ai-model` contract | [integration/opstend/README.md](../integration/opstend/README.md), [below](#opstend-adapters) |
+| OpsTend adapters | [integration/opstend/](../integration/opstend/) | OpsTend's adapter manifest ([adapter.schema.json](../integration/opstend/adapter.schema.json), from OpsTend 1.75.0) and its `ai-model` contract | [integration/opstend/README.md](../integration/opstend/README.md), [below](#opstend-adapters) |
 | Images | `ghcr.io/grethel-labs/inference`, `…/inference-gateway` | OCI images; Sigstore signatures; CycloneDX SBOMs; SLSA build provenance through GitHub's attestations | [releasing.md](releasing.md) |
 | Versions | `inference/__init__.py`, tags `vX.Y.Z` | Semantic Versioning 2.0.0 | [Compatibility](#compatibility) |
 

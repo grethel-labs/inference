@@ -8,7 +8,7 @@ to bring them together.
 - A host installation connected by hand, with OpsTend 0.27 and Zorec using tools, on
   one machine.
 - The adapter manifests: checked on every push against a copy of OpsTend's adapter
-  schema ([adapter.schema.json](adapter.schema.json), from OpsTend 0.36.0), and the
+  schema ([adapter.schema.json](adapter.schema.json), from OpsTend 1.75.0), and the
   image is started in CI under rootless Podman with the options OpsTend gives a
   container ([scripts/ci-podman.sh](../../scripts/ci-podman.sh)).
 - Installed, updated (image and adapter definition, each tried on a copy first) and
@@ -17,6 +17,27 @@ to bring them together.
 - The Vulkan container ran Qwen4 with separate embeddings and concurrent requests
   on a Radeon 8060S. [Hardware measurements](../../docs/measured.md#qwen4-35b-a3b-on-strix-halo).
 - **Not tried: the gateway with the engine installed by OpsTend.**
+
+## One program, seven variants
+
+All seven manifests carry a `program` block with `id: inference`, so that OpsTend shows
+one program, Inference, and lets the person choose a variant while installing (needs an
+OpsTend with the adapter key `program`). The first variant by `order` that fits a host
+is recommended.
+
+| `order` | Variant | Manifest |
+| --- | --- | --- |
+| 10 | GPU (Vulkan) | `inference-gateway-vulkan.yaml` |
+| 20 | CPU | `inference-gateway.yaml` |
+| 30 | Gateway only (engines elsewhere) | `inference-gateway-remote.yaml` |
+| 40 | Model server, GPU (no gateway) | `adapter-vulkan.yaml` |
+| 50 | Model server, CPU (no gateway) | `adapter.yaml` |
+| 60 | Engine only, GPU (`part`) | `inference-engine-vulkan.yaml` |
+| 70 | Engine only, CPU (`part`) | `inference-engine.yaml` |
+
+The model servers (40, 50) are complete services of their own, without the gateway's
+subscriptions, cloud providers and person keys. The engines are components for people who
+spread the program over hosts and are never recommended first.
 
 ## 1. As an application OpsTend installs
 
