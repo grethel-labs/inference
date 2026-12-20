@@ -8,7 +8,7 @@ to bring them together.
 - A host installation connected by hand, with OpsTend 0.27 and Zorec using tools, on
   one machine.
 - The adapter manifests: checked on every push against a copy of OpsTend's adapter
-  schema ([adapter.schema.json](adapter.schema.json), from OpsTend 0.36.0), and the
+  schema ([adapter.schema.json](adapter.schema.json), from OpsTend 1.75.0), and the
   image is started in CI under rootless Podman with the options OpsTend gives a
   container ([scripts/ci-podman.sh](../../scripts/ci-podman.sh)).
 - Installed, updated (image and adapter definition, each tried on a copy first) and

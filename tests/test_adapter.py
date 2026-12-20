@@ -1,5 +1,5 @@
 """The OpsTend adapter manifests against a copy of OpsTend's adapter schema
-(`integration/opstend/adapter.schema.json`, from OpsTend 0.36.0), and against what this
+(`integration/opstend/adapter.schema.json`, from OpsTend 1.75.0), and against what this
 repository itself says: the model table, the image name, the port and the paths.
 """
 
