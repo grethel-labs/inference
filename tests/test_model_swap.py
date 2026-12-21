@@ -218,6 +218,24 @@ class SwapTest(test_container.Running):
         for content in (test_container.GOOD_A, NEW, MTP):
             self.assertIn(hashlib.sha256(content).hexdigest() + ".gguf", kept)
 
+    def test_a_profile_switch_with_prune_downloads_and_deletes_nothing(self):
+        """fast -> long -> fast: the draft head of the active entry stays on disk although
+        long does not use it, and nothing is fetched again."""
+        self.start_hub(INFERENCE_PRUNE="1")
+        self.control("POST", body={"entry": full("new", NEW, "new.gguf", draft=MTP)})
+        self.downloaded("new")
+        draft = self.top / "data/models" / (hashlib.sha256(MTP).hexdigest() + ".gguf")
+        fetched = len(self.hub.downloads("mtp.gguf")) + len(self.hub.downloads("new.gguf"))
+        for profile in ("fast", "long", "fast", "long"):
+            status, found = self.control("POST", "/control/v1/active", {"id": "new", "profile": profile})
+            self.assertEqual(status, 200, (profile, found))
+            self.assertTrue(draft.exists(), profile)
+        self.stop()  # and a container start in long, also with prune
+        self.start(**self.hub_env)  # hub_env carries INFERENCE_PRUNE=1
+        self.assertTrue(draft.exists())
+        self.assertEqual(self.control("POST", "/control/v1/active", {"id": "new", "profile": "fast"})[0], 200)
+        self.assertEqual(len(self.hub.downloads("mtp.gguf")) + len(self.hub.downloads("new.gguf")), fetched)
+
     def test_a_failed_switch_brings_the_previous_model_back(self):
         self.start_hub(INFERENCE_GO_BACK="0")
         self.control("POST", body={"entry": full("bad", BAD, "bad.gguf")})

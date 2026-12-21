@@ -96,6 +96,11 @@ def _read_list(path: Path) -> list[str]:
     return [i for i in found if isinstance(i, str)] if isinstance(found, list) else []
 
 
+def read_added(paths: ContainerPaths) -> list[str]:
+    """Models added here with `{"id": …}` or from Hugging Face, offered beside the first."""
+    return _read_list(paths.etc / "added.json")
+
+
 def read_active(paths: ContainerPaths) -> dict[str, str] | None:
     """The model and profile chosen through `POST /control/v1/active`, if any."""
     try:

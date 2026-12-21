@@ -114,7 +114,10 @@ model is unloaded first (the whole process group ends); never are two models loa
 The choice is kept in `state/active.json`; when the container starts again, it wins over
 `INFERENCE_MODELS`, which is then only the first choice of a new installation. After a
 switch only the active model is offered; the previous one stays on disk (also with
-`INFERENCE_PRUNE=1`) until `DELETE /control/v1/models/{id}`.
+`INFERENCE_PRUNE=1`) until `DELETE /control/v1/models/{id}`. A prune keeps every file of
+the active entry, whatever its profile uses (the `long` profile leaves the draft head
+out, `fast` needs it again), and of the entries held or added; a change of profile
+downloads and deletes nothing.
 
 The `discovery` list, also carried through `GET /admin/v1/local/models`, is separate
 from the engine's model table. Each candidate has `registry`, `repository`, `reference`,
