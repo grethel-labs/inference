@@ -302,9 +302,14 @@ def load(env: dict[str, str], paths: ContainerPaths) -> tuple[Settings, Config]:
 
 
 def kept_files(given: Settings, paths: ContainerPaths) -> set[str]:
-    """Names of the files of held models (state/held.json): a prune keeps them."""
+    """Names of every file of the active model, of the models added here and of the held
+    ones (state/held.json): a prune keeps them. Every file of an entry, whatever its
+    profile uses: the long profile leaves the draft head out, fast needs it again.
+    """
     models = {**table.load(given.table), **control.custom(paths)}
-    return {paths.model_file(f.sha256).name for mid in control.read_held(paths) if mid in models
+    active = control.read_active(paths)
+    ids = {*control.read_held(paths), *control.read_added(paths), *([active["id"]] if active else [])}
+    return {paths.model_file(f.sha256).name for mid in ids if mid in models
             for f in control.entry_files(models[mid])}  # fmt: skip
 
 

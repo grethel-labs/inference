@@ -218,6 +218,48 @@ class SwapTest(test_container.Running):
         for content in (test_container.GOOD_A, NEW, MTP):
             self.assertIn(hashlib.sha256(content).hexdigest() + ".gguf", kept)
 
+    def test_a_profile_switch_with_prune_downloads_and_deletes_nothing(self):
+        """fast -> long -> fast: the draft head of the active entry stays on disk although
+        long does not use it, and nothing is fetched again."""
+        self.start_hub(INFERENCE_PRUNE="1")
+        self.control("POST", body={"entry": full("new", NEW, "new.gguf", draft=MTP)})
+        self.downloaded("new")
+        draft = self.top / "data/models" / (hashlib.sha256(MTP).hexdigest() + ".gguf")
+        fetched = len(self.hub.downloads("mtp.gguf")) + len(self.hub.downloads("new.gguf"))
+        for profile in ("fast", "long", "fast", "long"):
+            status, found = self.control("POST", "/control/v1/active", {"id": "new", "profile": profile})
+            self.assertEqual(status, 200, (profile, found))
+            self.assertTrue(draft.exists(), profile)
+        self.stop()  # and a container start in long, also with prune
+        self.start(**self.hub_env)  # hub_env carries INFERENCE_PRUNE=1
+        self.assertTrue(draft.exists())
+        self.assertEqual(self.control("POST", "/control/v1/active", {"id": "new", "profile": "fast"})[0], 200)
+        self.assertEqual(len(self.hub.downloads("mtp.gguf")) + len(self.hub.downloads("new.gguf")), fetched)
+
+    def test_the_active_entry_again_fetches_only_a_missing_file_and_unloads_nothing(self):
+        self.start_hub()
+        entry = full("new", NEW, "new.gguf", draft=MTP)
+        self.control("POST", body={"entry": entry})
+        self.downloaded("new")
+        self.assertEqual(self.control("POST", "/control/v1/active", {"id": "new", "profile": "long"})[0], 200)
+        draft = self.top / "data/models" / (hashlib.sha256(MTP).hexdigest() + ".gguf")
+        draft.unlink()  # as an older engine's prune did
+        status, found = self.control("GET")
+        self.assertEqual(status, 200)
+        main_fetched = len(self.hub.downloads("new.gguf"))
+        before = self.status()
+        status, found = self.control("POST", body={"entry": entry})
+        self.assertEqual(status, 202, found)
+        self.downloaded("new")
+        self.assertTrue(draft.exists())
+        self.assertEqual(len(self.hub.downloads("new.gguf")), main_fetched)  # only the missing file
+        self.assertEqual(self.status(), before)  # nothing restarted, the model kept answering
+        self.assertEqual(self.served(), ["new"])
+        self.assertNotIn("new", json.loads((self.state / "held.json").read_text()))  # active, not held
+        self.assertEqual(self.control("POST", "/control/v1/active", {"id": "new", "profile": "fast"})[0], 200)
+        # Other pins under the same id: refused.
+        self.assertEqual(self.control("POST", body={"entry": {**entry, "sha256": "f" * 64}})[0], 409)
+
     def test_a_failed_switch_brings_the_previous_model_back(self):
         self.start_hub(INFERENCE_GO_BACK="0")
         self.control("POST", body={"entry": full("bad", BAD, "bad.gguf")})

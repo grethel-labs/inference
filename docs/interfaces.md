@@ -86,7 +86,9 @@ Hub's API again before anything else:
 | `507` | the models volume cannot hold the files that are missing and 5 % more |
 
 Adding does not restart or unload anything. The model is kept on disk
-(`state/held.json`) but offered only once it is made active.
+(`state/held.json`) but offered only once it is made active. The same entry again (same id,
+same pins) fetches only files that are missing, also for the active model, which keeps
+answering; other pins under the same id are refused (`409`).
 
 Profiles: `fast` runs the entry's MTP draft head (`spec-type = draft-mtp`, the
 entry's `spec-draft-n-max`) with a context of 262,144 tokens; `long` runs without it,
@@ -114,7 +116,10 @@ model is unloaded first (the whole process group ends); never are two models loa
 The choice is kept in `state/active.json`; when the container starts again, it wins over
 `INFERENCE_MODELS`, which is then only the first choice of a new installation. After a
 switch only the active model is offered; the previous one stays on disk (also with
-`INFERENCE_PRUNE=1`) until `DELETE /control/v1/models/{id}`.
+`INFERENCE_PRUNE=1`) until `DELETE /control/v1/models/{id}`. A prune keeps every file of
+the active entry, whatever its profile uses (the `long` profile leaves the draft head
+out, `fast` needs it again), and of the entries held or added; a change of profile
+downloads and deletes nothing.
 
 The `discovery` list, also carried through `GET /admin/v1/local/models`, is separate
 from the engine's model table. Each candidate has `registry`, `repository`, `reference`,
