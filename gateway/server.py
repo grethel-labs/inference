@@ -257,6 +257,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- plumbing --------------------------------------------------------------------
 
+    def parse_request(self) -> bool:
+        self.body_read = False  # a connection serves several requests; every one starts unread
+        return super().parse_request()
+
     def _body_left(self) -> bool:
         """Whether the request came with a body that is still on the connection. Such a
         connection is closed after the answer: what is left would otherwise be read as the

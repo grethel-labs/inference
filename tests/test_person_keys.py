@@ -356,6 +356,28 @@ class Connection(PersonCase):
             got = self.talk(port, raw)
             self.assertEqual(got.count(b"HTTP/1.1 "), 1, (port, got))
 
+    def test_a_read_body_does_not_make_the_next_refusal_think_its_body_was_read(self) -> None:
+        """One connection: 403 after reading its body, then 401 with a body that is a whole request, then
+        an honest one. The state of "body read" is per request, on both ports."""
+        key = self.make()["key"]
+        evil = f"GET /v1/models HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {key}\r\n\r\n".encode()
+
+        def post(auth: str, body: bytes) -> bytes:
+            return (f"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {auth}\r\n"
+                    f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode() + body
+
+        first = json.dumps({"model": "codex:high", "messages": [{"role": "user", "content": "x"}]}).encode()
+        last = f"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode()
+        got = self.talk(self.port, post(key, first) + post("gwk_" + "z" * 43, evil) + last)
+        # the first answer (403) may keep the connection; the 401 must close it, and nothing after it is answered
+        self.assertEqual(got.count(b"HTTP/1.1 403"), 1, got)
+        self.assertEqual(got.count(b"HTTP/1.1 401"), 1, got)
+        self.assertEqual(got.count(b"HTTP/1.1 "), 2, got)
+        self.assertIn(b"connection: close", got.lower().split(b"http/1.1 401", 1)[1])
+        status, app = self.b.admin("POST", "/clients", {"name": "billing"})
+        got = self.talk(self.b.s.port, post(app["key"], first.replace(b"codex:high", b"nope")) + post("wrong", evil) + last)
+        self.assertEqual(got.count(b"HTTP/1.1 "), 2, got)
+
     def test_an_honest_connection_still_serves_several_requests(self) -> None:
         key = self.make()["key"]
         one = (f"GET /v1/models HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {key}\r\n\r\n").encode()
