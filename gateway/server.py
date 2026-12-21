@@ -281,7 +281,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("cache-control", "no-store")
         for name, value in (more or {}).items():
             self.send_header(name, value)
-        if self._body_left():
+        if status >= 400 or self._body_left():
+            # Every refusal and error closes the connection: nothing of the request is left on it for
+            # the next one, whichever way the refusal came (an unread or half-read body, a state of the
+            # connection that is wrong).
             self.send_header("connection", "close")  # also sets close_connection
         self.end_headers()
 
