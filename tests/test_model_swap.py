@@ -104,7 +104,63 @@ class EntryFormTest(unittest.TestCase):
         self.control.table["new"] = given
         self.control.base.add("new")
         self.assertEqual(self.post(given)[0], 202)
-        self.assertEqual(self.post({**given, "context": 8192})[0], 409)
+        other = {**given, "sha256": hashlib.sha256(b"other").hexdigest()}
+        self.assertEqual(self.post(other)[0], 409)  # other files under the same id
+
+    def on_disk(self, *contents):
+        for content in contents:
+            self.paths.model_file(hashlib.sha256(content).hexdigest()).write_bytes(content)
+
+    def test_new_options_for_the_same_files_replace_the_entry_without_a_download(self):
+        given = full("new", NEW, "new.gguf", draft=MTP, checked="2026-12-19", needs={"memory_mb": 1024, "gpu": False})
+        self.control.table["new"] = given
+        self.control.base.add("new")
+        self.on_disk(NEW, MTP)
+        changed = {**given, "options": {**given["options"], "ctx-checkpoints": 8, "cache-ram": 4096}}
+        with mock.patch.object(control.screen, "hub_commit") as hub:
+            status, found = self.post(changed)
+        self.assertEqual(status, 200, found)
+        self.assertEqual(found, {"id": "new", "state": "updated", "entry_sha256": control.entry_digest(changed)})
+        hub.assert_not_called()
+        self.started.assert_not_called()  # nothing downloaded
+        self.assertEqual(self.control.table["new"]["options"]["ctx-checkpoints"], 8)
+        self.assertEqual(control.custom(self.paths)["new"]["options"]["cache-ram"], 4096)
+        listed = {m["id"]: m for m in self.control.models()["models"]}
+        self.assertTrue(listed["new"]["downloaded"])
+        self.assertEqual(listed["new"]["entry_sha256"], control.entry_digest(changed))
+
+    def test_an_update_of_the_active_entry_restarts_nothing_and_shows_it_differs(self):
+        given = full("new", NEW, "new.gguf", checked="2026-12-19", needs={"memory_mb": 1024, "gpu": False})
+        changed_calls, switched = [], []
+        self.control.changed = lambda: changed_calls.append(1)
+        self.control.switch = lambda *a: switched.append(a) or (200, {})
+        self.control.table["new"] = given
+        self.on_disk(NEW)
+        control.write_active(self.paths, {"id": "new", "profile": "long"})
+        control.write_running(self.paths, {"new": control.entry_digest(given)})
+        self.assertEqual(self.control.models()["active"],
+                         {"id": "new", "profile": "long", "entry_sha256": control.entry_digest(given), "entry_changed": False})
+        changed = {**given, "options": {**given["options"], "ctx-checkpoints": 8}}
+        self.assertEqual(self.post(changed)[0], 200)
+        self.assertEqual((changed_calls, switched), ([], []))  # takes effect at the next /active
+        active = self.control.models()["active"]
+        self.assertEqual((active["entry_sha256"], active["entry_changed"]), (control.entry_digest(given), True))
+
+    def test_an_update_with_options_the_engine_refuses(self):
+        given = full("new", NEW, "new.gguf", checked="2026-12-19", needs={"memory_mb": 1024, "gpu": False})
+        self.control.table["new"] = given
+        self.on_disk(NEW)
+        status, found = self.post({**given, "options": {**given["options"], "model": "/etc/passwd"}})
+        self.assertEqual(status, 400, found)
+        self.assertEqual(self.control.table["new"], given)
+        self.assertNotIn("new", control.custom(self.paths))
+
+    def test_the_digest_ignores_checked_needs_note_and_key_order(self):
+        entry = {"id": "x", "options": {"b": 1, "a": "ü"}, "checked": {"download": "2026-12-21"}, "needs": {}, "note": "n"}
+        same = {"options": {"a": "ü", "b": 1}, "id": "x"}
+        self.assertEqual(control.entry_digest(entry), control.entry_digest(same))
+        # the test vector of docs/interfaces.md
+        self.assertEqual(control.entry_digest(same), "75396ce02f0280f1afe8aff01a0713471f57006ae9cb802e444e3e6db8957d66")
 
 
 class SharedFileTest(unittest.TestCase):
@@ -180,7 +236,9 @@ class SwapTest(test_container.Running):
         self.assertTrue(preset["model-draft"].endswith(hashlib.sha256(MTP).hexdigest() + ".gguf"))
         self.assertEqual(preset["load-on-startup"], "true")
         self.assertEqual(json.loads((self.state / "active.json").read_text()), {"id": "new", "profile": "fast"})
-        self.assertEqual(self.control("GET")[1]["active"], {"id": "new", "profile": "fast"})
+        active = self.control("GET")[1]["active"]
+        self.assertEqual((active["id"], active["profile"], active["entry_changed"]), ("new", "fast", False))
+        self.assertEqual(active["entry_sha256"], self.downloaded("new")["entry_sha256"])
 
         status, found = self.control("POST", "/control/v1/active", {"id": "new", "profile": "long"})
         self.assertEqual(status, 200, found)
@@ -206,6 +264,22 @@ class SwapTest(test_container.Running):
             time.sleep(0.1)
         self.assertFalse([p for p in gone if p.exists()])
         self.assertEqual(self.served(), ["a"])
+
+    def test_new_options_reach_the_engine_at_the_next_active_and_not_before(self):
+        self.start_hub()
+        entry = full("new", NEW, "new.gguf", draft=MTP)
+        self.assertEqual(self.control("POST", body={"entry": entry})[0], 202)
+        self.downloaded("new")
+        self.assertEqual(self.control("POST", "/control/v1/active", {"id": "new", "profile": "fast"})[0], 200)
+        changed = {**entry, "options": {**entry["options"], "ctx-checkpoints": 8}}
+        status, found = self.control("POST", body={"entry": changed})
+        self.assertEqual((status, found["state"]), (200, "updated"), found)
+        self.assertNotIn("ctx-checkpoints", self.presets()["new"])  # nothing restarted
+        self.assertTrue(self.control("GET")[1]["active"]["entry_changed"])
+        self.assertEqual(self.control("POST", "/control/v1/active", {"id": "new", "profile": "fast"})[0], 200)
+        self.assertEqual(self.presets()["new"]["ctx-checkpoints"], "8")
+        active = self.control("GET")[1]["active"]
+        self.assertEqual((active["entry_changed"], active["entry_sha256"]), (False, found["entry_sha256"]))
 
     def test_prune_keeps_the_previous_and_the_held_models(self):
         self.start_hub(INFERENCE_PRUNE="1")

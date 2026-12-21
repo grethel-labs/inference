@@ -79,7 +79,8 @@ Hub's API again before anything else:
 | Answer | When |
 | --- | --- |
 | `202 {"id", "state": "downloading", "pinned"}` | the download into quarantine runs; the files are checked like any model |
-| `400` | not an entry of the schema, or a branch or tag instead of a commit |
+| `200 {"id", "state": "updated", "entry_sha256"}` | same id and files, other options, profiles, template or context: the entry is replaced, nothing is downloaded or restarted |
+| `400` | not an entry of the schema, or a branch or tag instead of a commit, or options the engine refuses |
 | `404` | the Hub does not know the repository, commit or file |
 | `409` | a pin differs from the Hub, or the id names another entry here |
 | `422 {"error", "profiles"}` | the model fits the memory in no profile |
@@ -90,11 +91,30 @@ Adding does not restart or unload anything. The model is kept on disk
 same pins) fetches only files that are missing, also for the active model, which keeps
 answering; other pins under the same id are refused (`409`).
 
+New options for the same files: when every file of the entry is here, the same id with
+a different entry answers `200 "updated"` at once (`downloaded` stays true; the Hub is not
+asked). The entry is stored in `state/custom.json` and wins over the image's table from then
+on, also after an image update, so OpsTend posts the entry it wants. The running model is not
+touched, also when it is the active one: the new entry takes effect at the next
+`POST /control/v1/active` (the same profile again is allowed and restarts llama-server).
+
+`entry_sha256` is the SHA-256 of the entry without `checked`, `needs` and `note`, as JSON
+with sorted keys, the separators `,` and `:` and UTF-8 not escaped (Python:
+`json.dumps(e, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`). Test vector:
+`{"id": "x", "options": {"b": 1, "a": "ü"}, "note": "n"}` gives the SHA-256 of
+`{"id":"x","options":{"a":"ü","b":1}}`, that is
+`75396ce02f0280f1afe8aff01a0713471f57006ae9cb802e444e3e6db8957d66`.
+`GET /control/v1/models` gives it per model (the stored entry) and in `active` (the entry the
+running model was started with, null after a roll back to the last good configuration),
+with `active.entry_changed` true when the two differ: then OpsTend offers to apply the new
+options with `/active`.
+
 Profiles: `fast` runs the entry's MTP draft head (`spec-type = draft-mtp`, the
 entry's `spec-draft-n-max`) with a context of 262,144 tokens; `long` runs without it,
 with the context up to `context_max`. An entry without `profiles` gets `fast` (only with
 a `draft`) and `long`. `GET /control/v1/models` gives per model `profiles: {name:
-{context, draft, memory_mb, fits[, problem]}}` and at the top `active: {id, profile}`
+{context, draft, memory_mb, fits[, problem]}}` and at the top `active: {id, profile,
+entry_sha256, entry_changed}`
 (null until a model was made active). A profile fits when its estimate stays within
 `INFERENCE_MEMORY_BUDGET_MIB` and, with `INFERENCE_UNIFIED_MEMORY=1`, when the part that
 stays resident (without the embedding table that is mapped and read lazily) leaves the
