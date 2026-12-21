@@ -468,12 +468,20 @@ class Framing(GatewayCase):
             self.assertIn(b"connection: close", received.lower(), head)
 
     def test_a_body_that_was_read_keeps_the_connection(self) -> None:
+        """An answer of 200 after a body that was read keeps the connection; any refusal closes it."""
+        body = json.dumps({"name": "framing"}).encode()
+        received = self.exchange(f"POST /admin/v1/clients HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {ADMIN}\r\n",
+                                 body, b"GET /health HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
+        self.assertEqual(received.count(b"HTTP/1.1 "), 2, received)
+        self.assertEqual(received.count(b"HTTP/1.1 200 "), 2, received)
+
+    def test_a_refusal_closes_the_connection_even_when_its_body_was_read(self) -> None:
         body = json.dumps({"model": "codex"}).encode()
         received = self.exchange(f"POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {KEY}\r\n",
                                  body, b"GET /health HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
-        self.assertEqual(received.count(b"HTTP/1.1 "), 2, received)
+        self.assertEqual(received.count(b"HTTP/1.1 "), 1, received)
         self.assertIn(b"HTTP/1.1 400 ", received)
-        self.assertIn(b"HTTP/1.1 200 ", received)
+        self.assertIn(b"connection: close", received.lower())
 
 
 class Local(GatewayCase):

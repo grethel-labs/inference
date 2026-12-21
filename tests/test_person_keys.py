@@ -356,6 +356,56 @@ class Connection(PersonCase):
             got = self.talk(port, raw)
             self.assertEqual(got.count(b"HTTP/1.1 "), 1, (port, got))
 
+    def test_a_read_body_does_not_make_the_next_refusal_think_its_body_was_read(self) -> None:
+        """One connection: 403 after reading its body, then 401 with a body that is a whole request. Neither
+        a stale "body read" nor a kept connection lets the second be parsed or answered, on both ports."""
+        key = self.make()["key"]
+        evil = f"GET /v1/models HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {key}\r\n\r\n".encode()
+
+        def post(auth: str, body: bytes) -> bytes:
+            return (f"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {auth}\r\n"
+                    f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode() + body
+
+        first = json.dumps({"model": "codex:high", "messages": [{"role": "user", "content": "x"}]}).encode()
+        last = "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode()
+        got = self.talk(self.port, post(key, first) + post("gwk_" + "z" * 43, evil) + last)
+        # the 403 closes the connection (every refusal does): nothing after it is answered, the 401 included
+        self.assertEqual(got.count(b"HTTP/1.1 403"), 1, got)
+        self.assertEqual(got.count(b"HTTP/1.1 "), 1, got)
+        self.assertIn(b"connection: close", got.lower())
+        status, app = self.b.admin("POST", "/clients", {"name": "billing"})
+        got = self.talk(self.b.s.port, post(app["key"], first.replace(b"codex:high", b"nope")) + post("wrong", evil) + last)
+        self.assertEqual(got.count(b"HTTP/1.1 "), 1, got)
+
+    def test_every_refusal_closes_the_connection_and_answers_nothing_after_it(self) -> None:
+        """403, 401, 404, 503 and 429, each followed by a request on the same connection: the refusal says
+        Connection: close and the second request is not answered."""
+        key = self.make()["key"]
+        chat = json.dumps({"model": "local:qwen3-0.6b", "messages": [{"role": "user", "content": "x"}]}).encode()
+
+        def post(auth: str, body: bytes) -> bytes:
+            return (f"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {auth}\r\n"
+                    f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode() + body
+
+        health = b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n"
+        cases = {"403": post(key, chat.replace(b"local:qwen3-0.6b", b"codex:high")),
+                 "401": post("gwk_" + "z" * 43, chat), "404": b"GET /nowhere HTTP/1.1\r\nHost: x\r\n\r\n"}  # fmt: skip
+        for name, first in cases.items():
+            got = self.talk(self.port, first + health)
+            self.assertEqual(got.count(b"HTTP/1.1 "), 1, (name, got))
+            self.assertIn(b"connection: close", got.lower(), name)
+        self.engine.state["down"] = True  # 503: the engine does not answer
+        got = self.talk(self.port, post(key, chat) + health)
+        self.assertEqual(got.count(b"HTTP/1.1 "), 1, got)
+        self.assertNotIn(b"HTTP/1.1 200", got)
+        self.assertIn(b"connection: close", got.lower())
+        self.engine.state["down"] = False
+        self.b.gateway.persons.s = mock.Mock(person_rate=1, person_tokens_day=10**9)  # 429 at the second request
+        self.talk(self.port, post(key, chat) + health.replace(b"\r\n\r\n", b"\r\nConnection: close\r\n\r\n"))
+        got = self.talk(self.port, post(key, chat) + health)
+        self.assertEqual((got.count(b"HTTP/1.1 429"), got.count(b"HTTP/1.1 ")), (1, 1), got)
+        self.assertIn(b"connection: close", got.lower())
+
     def test_an_honest_connection_still_serves_several_requests(self) -> None:
         key = self.make()["key"]
         one = (f"GET /v1/models HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {key}\r\n\r\n").encode()

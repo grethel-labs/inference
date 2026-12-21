@@ -257,6 +257,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- plumbing --------------------------------------------------------------------
 
+    def parse_request(self) -> bool:
+        self.body_read = False  # a connection serves several requests; every one starts unread
+        return super().parse_request()
+
     def _body_left(self) -> bool:
         """Whether the request came with a body that is still on the connection. Such a
         connection is closed after the answer: what is left would otherwise be read as the
@@ -277,7 +281,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("cache-control", "no-store")
         for name, value in (more or {}).items():
             self.send_header(name, value)
-        if self._body_left():
+        if status >= 400 or self._body_left():
+            # Every refusal and error closes the connection: nothing of the request is left on it for
+            # the next one, whichever way the refusal came (an unread or half-read body, a state of the
+            # connection that is wrong).
             self.send_header("connection", "close")  # also sets close_connection
         self.end_headers()
 
