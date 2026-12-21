@@ -549,6 +549,10 @@ class Control:
                     self.table[mid] = entry
                 self.downloads[mid] = {"state": "done"}
                 if not offer:
+                    chosen = read_active(self.paths)
+                    if chosen is not None and chosen["id"] == mid:  # a missing file of the active model
+                        files.say(f"{mid}: its files are complete again; the running model was not touched")
+                        return
                     write_held(self.paths, [*read_held(self.paths), mid])
                     files.say(f"{mid} was downloaded and checked; it is offered once it is made active")
                     return

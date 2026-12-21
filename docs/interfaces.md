@@ -86,7 +86,9 @@ Hub's API again before anything else:
 | `507` | the models volume cannot hold the files that are missing and 5 % more |
 
 Adding does not restart or unload anything. The model is kept on disk
-(`state/held.json`) but offered only once it is made active.
+(`state/held.json`) but offered only once it is made active. The same entry again (same id,
+same pins) fetches only files that are missing, also for the active model, which keeps
+answering; other pins under the same id are refused (`409`).
 
 Profiles: `fast` runs the entry's MTP draft head (`spec-type = draft-mtp`, the
 entry's `spec-draft-n-max`) with a context of 262,144 tokens; `long` runs without it,
