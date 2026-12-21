@@ -367,7 +367,7 @@ class Connection(PersonCase):
                     f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode() + body
 
         first = json.dumps({"model": "codex:high", "messages": [{"role": "user", "content": "x"}]}).encode()
-        last = f"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode()
+        last = "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode()
         got = self.talk(self.port, post(key, first) + post("gwk_" + "z" * 43, evil) + last)
         # the first answer (403) may keep the connection; the 401 must close it, and nothing after it is answered
         self.assertEqual(got.count(b"HTTP/1.1 403"), 1, got)
