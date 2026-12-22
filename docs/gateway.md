@@ -98,8 +98,8 @@ itself; nobody types it.
 
 | What | How |
 | --- | --- |
-| Make a key | `gateway client-key-add [--scope local\|subscription\|cloud] [--] NAME`, in the container (`podman exec`) or as the adapter's action **Make a key for a client**. It prints the key, alone, on the first line, and never again. `POST /admin/v1/clients` `{"name", "scope"?}` answers the same with `key`. |
-| List | `gateway client-keys` or `GET /admin/v1/clients`: `name`, `scope`, `created`; never a key or a hash |
+| Make a key | `gateway client-key-add [--scope local\|subscription\|cloud] [--alias ALIAS] [--expires TIME\|--for MINUTES] [--tokens N] [--] NAME`, in the container (`podman exec`) or as the adapter's action **Make a key for a client**. It prints the key, alone, on the first line, and never again. `POST /admin/v1/clients` `{"name", "scope"?, "alias"?, "expires"?, "tokens"?}` answers the same with `key`. The three optional ones are [limits](#limits-of-a-client-key). |
+| List | `gateway client-keys` or `GET /admin/v1/clients`: `name`, `scope`, `created`, `alias`, `expires`, `tokens`, `tokens_used` (each `null` when not set) and `expired`; never a key or a hash |
 | Switch off | `gateway client-key-revoke NAME` (the action **Switch off a client's key**) or `DELETE /admin/v1/clients/NAME`. The key is refused from the next request on; no other key is touched. A name without a key is no error: it answers `"revoked": false`. |
 
 - **Names** are 1 to 63 small letters, digits or `-`, not starting with `-`; one key per
@@ -132,12 +132,39 @@ itself; nobody types it.
   for every key, also for keys made earlier.
 - **Logs.** The log line of a request says the client's name (`client=NAME`), never a key;
   no error text, answer, status, list or the page's error list holds a key or a hash.
-- **Not built:** limits of rate or budget per client outside
-  [the emergency path](#the-emergency-path) (otherwise there are only the queue and time
-  limit per backend, shared by all clients), keys that expire, and a place
-  for keys on the management page; use the commands or the API.
+- **Not built:** a limit of requests per minute per client (there are the queue and time
+  limit per backend, shared by all clients) and a place for keys on the management page;
+  use the commands or the API.
 
-**What was tried:** the checks in `tests/test_client_keys.py` against the real server on
+### Limits of a client key
+
+A key can carry any of three limits, given when it is made; they are not changed
+afterwards. A key without them behaves as before. `GET /admin/v1/status` names
+`client-key-limits` in `features`: a gateway without it ignores these fields in the API
+and would make a key **without** limits, so a caller that needs them checks first.
+
+| Limit | How | Past it |
+| --- | --- | --- |
+| **Expiry** | `expires`: a time to come, RFC 3339 with its zone (`2030-01-31T12:00:00Z`); the command also takes `--for MINUTES` | From that moment 401 `key_expired` on the whole model API. A request that runs at that moment ends. The key stays in the list (`expired: true`) for 7 days, then it is removed and answers like any unknown key |
+| **Budget** | `tokens`: a whole number, the tokens of all its answers together | 429 `tokens_exhausted`, without `Retry-After`: the budget does not come back |
+| **One model** | `alias`: one model id or alias as `GET /v1/models` lists it (`local:low`, `local:qwen3.5-4b`) | A request that names anything else is 403 `model_not_allowed`, also the model the alias stands for. `GET /v1/models` shows this key only that entry, whatever `scope` it asks for, or nothing while it cannot be used |
+
+- **The budget** is checked before a request and counted after it, from `usage` of the
+  answer (for a stream, its last part; the gateway asks for it with
+  `stream_options.include_usage`). The request that passes the budget runs to its end, the
+  next one is refused; requests sent **at the same time** can each pass the check, so a
+  budget is not a hard ceiling. An answer that says no usage, or a stream that breaks off
+  before saying it, is **estimated**: one token for four characters of the messages, tools
+  and answer. Error answers count nothing. The count is written to the file at once.
+- **The key's scope** still holds: an `alias` beyond it is refused at each request. The
+  alias is not checked for existence when the key is made.
+- A field that is given must be good (`null` is not "no limit"): 400 `invalid_expires`,
+  `invalid_tokens` or `invalid_alias`, and no key is made.
+- **Going back** to a version without limits: keys with limits are kept apart in
+  `clients.json`, which that version does not read, so they do not work there (and are
+  dropped at its next change) instead of working without limits.
+
+**What was tried:** the checks in `tests/test_client_keys.py` and `tests/test_client_key_limits.py` against the real server on
 loopback with stand-ins for every backend (making, using, switching off at once, two
 clients, wrong and revoked keys, every management route with a client key, constant-time
 comparison, the file, the log and the commands). **Not tried** with a running OpsTend or

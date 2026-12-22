@@ -85,7 +85,8 @@ class Making(ClientCase):
         self.assertNotEqual(key, self.make("billing-2"))
         listed = self.b.admin("GET", "/clients")[1]
         self.assertEqual([c["name"] for c in listed["clients"]], ["billing-1", "billing-2"])
-        self.assertEqual(set(listed["clients"][0]), {"name", "scope", "created"})
+        self.assertEqual(set(listed["clients"][0]),
+                         {"name", "scope", "created", "alias", "expires", "tokens", "tokens_used", "expired"})
         for text in (json.dumps(listed), json.dumps(self.b.admin("GET", "/status")[1]),
                      json.dumps(self.b.admin("GET", "/errors")[1])):
             self.assertNotIn(key, text)
