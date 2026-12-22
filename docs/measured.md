@@ -129,11 +129,12 @@ Draft length (fast profile, 8 / 8192):
 faster on code. Without the head about 44–47 tokens/s, as the long profile on 19
 December.
 
-The entries `qwen4-35b-a3b` and `qwen4-35b-a3b-uncensored` now have
-`ctx-checkpoints 8`, `cache-ram 8192` and `ubatch-size 1024`; their estimate for the
-long profile (1,048,576 tokens) stays within the 65,536 MiB budget, with 2048 it does
-not. `qwen4-35b-a3b-q8-ple` keeps 0 / 0: with the RAM cache its long estimate is
-71,804 MiB.
+`qwen4-35b-a3b-uncensored` now has `ctx-checkpoints 8`, `cache-ram 8192` and
+`ubatch-size 1024`; its estimate for the long profile (1,048,576 tokens) stays within the
+65,536 MiB budget, with 2048 it does not. `qwen4-35b-a3b` (an IQ4_NL embedding table
+beside the weights) has `ctx-checkpoints 8` and `cache-ram 8192` but keeps the default
+batch: with 1024 its estimate is 65,785 MiB. `qwen4-35b-a3b-q8-ple` keeps 0 / 0: with
+the RAM cache its long estimate is 71,804 MiB.
 
 Not certain, to be measured again: from 18:52 UTC the production engine started on the
 same host while these tests ran, so the no-draft row, the memory each variant takes on
