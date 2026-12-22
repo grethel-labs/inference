@@ -89,3 +89,54 @@ Available host RAM was 76 GiB before the model was loaded; the switches found th
 files in the page cache. The draft head pays off most on structured text (code),
 least on free prose. Switching back to a 0.4 GB model took 2.0 s and gave all memory
 back.
+
+## Qwen4-35B-A3B Uncensored, prefix reuse, batch and draft length
+
+On 22 December 2026, on the same machine and image (llama.cpp b13146, Vulkan), each
+variant of `qwen4-35b-a3b-uncensored` was posted as a full entry and made active
+(about 7 s per switch). The prompt: a system prompt of about 18,800 tokens (tool
+descriptions, like an agent's) and a short question; six requests per variant, 32
+tokens generated each. "Same prefix" asks another question after the same system
+prompt; "conversation" adds the answer and a follow-up; "back" returns to the first
+system prompt after a request with another one. Generation: three prompts of 400 tokens
+each, as above.
+
+| Variant (fast profile) | Cold | Same prefix | Conversation | Back | Cold prompt tokens/s | Generated tokens/s |
+| --- | --- | --- | --- | --- | --- | --- |
+| `ctx-checkpoints 0`, `cache-ram 0` (before) | 27.1 s | 26.5 s | 26.4 s | 26.6 s | 694 | 56.5 / 70.8 / 45.4 |
+| `ctx-checkpoints 8` | 26.8 s | 0.22 s | 0.36 s | 26.7 s | 703 | 56.7 / 69.3 / 47.6 |
+| `ctx-checkpoints 8`, `cache-ram 8192` | 26.7 s | 0.22 s | 0.37 s | 0.39 s | 705 | 56.5 / 68.4 / 46.5 |
+| `ctx-checkpoints 32`, `cache-ram 16384` | 26.8 s | 0.22 s | 0.37 s | 0.38 s | 701 | 56.8 / 70.2 / 47.9 |
+| 8 / 8192, `ubatch-size 1024` | 24.0 s | 0.23 s | 0.36 s | 0.40 s | 783 | 55.8 / 69.2 / 48.1 |
+| 8 / 8192, `ubatch-size 2048` | 23.3 s | 0.23 s | 0.45 s | 0.38 s | 808 | 55.7 / 67.9 / 45.9 |
+
+Times are to the first token. Qwen4 has recurrent layers: without checkpoints
+llama.cpp cannot cut its state back, so every request whose text differs anywhere
+from the last one is computed again from the start. With checkpoints only the new
+tokens are (24–49 here); the RAM prompt cache (`cache-ram`, MiB, filled as needed)
+keeps the states of earlier prompts, so that several conversations in turn find theirs.
+
+Draft length (fast profile, 8 / 8192):
+
+| `spec-draft-n-max` | Generated tokens/s | Draft tokens accepted |
+| --- | --- | --- |
+| 1 | 59.7 / 62.1 / 51.4 | 81 % / 86 % / 54 % |
+| 2 (the entry's) | 56.5 / 68.4 / 46.5 | 49 % / 74 % / 32 % |
+| 3 | 53.3 / 68.1 / 41.4 | 39 % / 61 % / 23 % |
+| no draft head | 44.0 / 44.7 / 43.9 | — |
+
+1 and 2 are equal on average (57.7 and 57.1 tokens/s); 1 is steadier on prose, 2
+faster on code. Without the head about 44–47 tokens/s, as the long profile on 19
+December.
+
+The entries `qwen4-35b-a3b` and `qwen4-35b-a3b-uncensored` now have
+`ctx-checkpoints 8`, `cache-ram 8192` and `ubatch-size 1024`; their estimate for the
+long profile (1,048,576 tokens) stays within the 65,536 MiB budget, with 2048 it does
+not. `qwen4-35b-a3b-q8-ple` keeps 0 / 0: with the RAM cache its long estimate is
+71,804 MiB.
+
+Not certain, to be measured again: from 18:52 UTC the production engine started on the
+same host while these tests ran, so the no-draft row, the memory each variant takes on
+the GPU (about +1.3 GiB for `ubatch-size 1024`, +3.8 GiB for 2048, read then) and the
+long profile with these options (0.23 / 0.38 / 0.35 s, 46 tokens/s, loaded) are not
+yet clean measurements.
