@@ -9,7 +9,7 @@ sign-in B        start signing in subscription backend B (codex, gemini, ollama)
 sign-in-code gemini CODE   finish Google's sign-in with the code the browser showed
 sign-in-status   per subscription backend: signed in or not, and the account
 sign-out B       sign backend B out; its stored sign-in is deleted
-client-key-add [--scope S] NAME
+client-key-add [--scope S] [--alias A] [--expires TIME | --for MINUTES] [--tokens N] NAME
                  make a key of its own for the client NAME (small letters, digits, '-')
                  and print it, alone, on the first line; it is not shown again. The
                  server keeps only its hash
@@ -56,6 +56,7 @@ from typing import Any
 from gateway import settings as config
 from gateway import tools
 from gateway.clients import NAME as CLIENT_NAME
+from gateway.clients import STAMP
 from gateway.common import GatewayError, log
 from gateway.server import Gateway, run_in_thread, serve, serve_public
 from gateway.subscription import Ollama
@@ -63,6 +64,7 @@ from inference import certs
 from inference.config import Invalid
 
 RENEW_CHECK_SECONDS = 12 * 3600
+MAX_MINUTES = 10 * 366 * 24 * 60
 
 
 class Client:
@@ -226,6 +228,21 @@ OPERATIONS = ("run", "connection", "sign-in", "sign-in-code", "sign-in-status", 
               "emergency-approve", "emergency-on", "emergency-off")
 
 
+def wanted_key(args: argparse.Namespace) -> dict[str, Any]:
+    """What `client-key-add` asks the management API for."""
+    wanted: dict[str, Any] = {"name": args.backend}
+    if args.scope:
+        wanted["scope"] = args.scope
+    for name in ("alias", "expires", "tokens"):
+        if getattr(args, name) is not None:
+            wanted[name] = getattr(args, name)
+    if args.minutes is not None:
+        if not 1 <= args.minutes <= MAX_MINUTES:
+            raise Invalid(f"--for takes 1 to {MAX_MINUTES} minutes")
+        wanted["expires"] = time.strftime(STAMP, time.gmtime(time.time() + args.minutes * 60))
+    return wanted
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gateway", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
@@ -237,7 +254,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("code", nargs="?", help="sign-in-code: the code (or address) the browser showed")
     parser.add_argument("--scope",
                         help="client-key-add: the farthest class of models the key may use (default: GATEWAY_KEY_SCOPE)")
-    parser.add_argument("--alias", help="emergency-grant, emergency-approve: the local model or alias, e.g. local:high")
+    parser.add_argument("--alias", help="emergency-grant, emergency-approve: the local model or alias, e.g. local:high; "
+                                        "client-key-add: the one model or alias the key may use")
+    ending = parser.add_mutually_exclusive_group()
+    ending.add_argument("--expires", help="client-key-add: when the key stops working (RFC 3339, e.g. 2030-01-31T12:00:00Z)")
+    ending.add_argument("--for", dest="minutes", type=int, metavar="MINUTES",
+                        help="client-key-add: how many minutes the key works")
+    parser.add_argument("--tokens", type=int, help="client-key-add: the budget of tokens of the key")
     parser.add_argument("--to", action="append", help="emergency-grant: a provider's model; repeat for a chain")
     parser.add_argument("--redact", action="store_true", help="emergency-grant: remove recognised secrets instead of refusing")
     parser.add_argument("--ask-first", action="store_true", help="emergency-grant: wait for a person at every outage")
@@ -250,6 +273,10 @@ def main(argv: list[str] | None = None) -> int:
     result: dict[str, Any] = {}
     code = 0
     try:
+        if args.operation != "client-key-add" and (
+                (args.expires, args.minutes, args.tokens) != (None, None, None)
+                or (args.alias is not None and args.operation.startswith("client-key"))):  # fmt: skip
+            raise Invalid("--expires, --for, --tokens and a client key's --alias are for client-key-add")
         if args.operation == "build-tools":
             result = tools.build(args.arch, Path(args.opt))
         elif args.operation == "run":
@@ -276,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.operation == "client-key-revoke":
                     result = client.call(f"/admin/v1/clients/{args.backend}", method="DELETE")
                 else:
-                    made = client.call("/admin/v1/clients", {"name": args.backend, **({"scope": args.scope} if args.scope else {})})
+                    made = client.call("/admin/v1/clients", wanted_key(args))
                     print(made["key"], flush=True)  # the key, alone: it is the first line of what the action prints
                     return 0
             elif args.operation.startswith("emergency-"):

@@ -197,7 +197,9 @@ with the HTTP status. The message says what to do; the `code` is stable:
 | `invalid_api_key`, `invalid_admin_password` | 401 | the credential is missing, wrong or (a client key) switched off; the words are the same for all |
 | `csrf` | 403 | a change through the page's session without the header `X-Gateway-UI: 1` |
 | `model_not_allowed` | 403 | the key's scope (at most `GATEWAY_KEY_SCOPE`) does not reach the model's class |
-| `rate_limited`, `tokens_exhausted` | 429 | a person key past its requests a minute or its tokens a day (public port); `Retry-After` says when |
+| `rate_limited`, `tokens_exhausted` | 429 | a person key past its requests a minute or its tokens a day (public port; `Retry-After` says when); `tokens_exhausted` also a client key that has used its budget (no `Retry-After`) |
+| `key_expired` | 401 | a client key past its expiry |
+| `invalid_alias`, `invalid_expires`, `invalid_tokens` | 400 | a limit of a new client key that is not a model id, not a time to come, not a whole number of tokens |
 | `key_exists` | 409 | a person has a key of that name |
 | `invalid_person`, `too_many_keys` | 400 | a person that is not 1 to 64 letters, digits, `.`, `_`, `@` or `-`; 20 keys of one person, 5,000 in all |
 | `client_exists` | 409 | a client key of that name exists; switch it off first |
@@ -237,6 +239,9 @@ adds `scored_by`. Remote entries include `catalog_state` (`fresh`, `stale`, or
 `unavailable`), `catalog_access` (`account` or `unconfirmed`), and
 `catalog_checked_at` (the last successful refresh time, or null). Other fields
 without a value are left out.
+
+The `client-key-limits` feature there signals client keys with `alias`, `expires` and
+`tokens` ([gateway.md](gateway.md#limits-of-a-client-key)).
 
 The `catalog-refresh` feature in `GET /admin/v1/status` signals support for the manual
 refresh route. It returns `source` and `catalog` (`state`, `access`, `checked_at` and

@@ -185,7 +185,7 @@ class Gateway:
     def status(self) -> dict[str, Any]:
         return {
             "version": inference.__version__,
-            "features": ["emergency", "catalog-refresh"],
+            "features": ["emergency", "catalog-refresh", "client-key-limits"],
             "emergency": self.emergency.describe(),
             "scopes": {"default": self.s.default_scope, "key": self.s.key_scope},
             "engine": self.describe(self.engine) if self.engine else None,
@@ -236,6 +236,20 @@ def used(found: Any) -> int:
     return total if isinstance(total, int) and total > 0 else 0
 
 
+def spoken(found: Any) -> int:
+    """The characters a model wrote in an answer or one event of a stream."""
+
+    def length(value: Any) -> int:
+        if isinstance(value, str):
+            return len(value)
+        if isinstance(value, dict):
+            return sum(length(v) for k, v in value.items() if k not in ("role", "type", "id"))
+        return sum(map(length, value)) if isinstance(value, list) else 0
+
+    choices = found.get("choices") if isinstance(found, dict) else None
+    return sum(length(c.get("message") or c.get("delta")) for c in choices or [] if isinstance(c, dict))
+
+
 def scope_of(query: dict[str, list[str]], default: str) -> str:
     wanted = (query.get("scope") or [default])[0]
     if wanted not in CLASSES:
@@ -254,6 +268,8 @@ class Handler(BaseHTTPRequestHandler):
     client_name = ""  # the named client of the request being answered, for the log line
     body_read = False  # whether the request's body was taken off the connection
     tokens = 0  # what the answer being sent used, as it says
+    payer: Client | None = None  # the client key with a budget whose answer is not yet counted
+    asked = written = 0  # characters of the request and the answer, for an answer that says no usage
 
     # -- plumbing --------------------------------------------------------------------
 
@@ -308,7 +324,17 @@ class Handler(BaseHTTPRequestHandler):
             raise GatewayError(401, "a valid API key is required (Authorization: Bearer KEY)", "invalid_api_key",
                                "authentication_error")  # fmt: skip
         self.client_name = who.name
+        if who.expired:
+            raise GatewayError(401, "this API key has expired", "key_expired", "authentication_error")
         return who
+
+    def _count(self) -> None:
+        """Count the answer against the key's budget, once. Before the last of the answer goes
+        out, so that the client's next request already finds it.
+        """
+        payer, self.payer = self.payer, None
+        if payer is not None:
+            self.gateway.clients.spent(payer, self.tokens or max(1, (self.asked + self.written) // 4))
 
     def _session(self) -> str:
         for part in self.headers.get("cookie", "").split(";"):
@@ -414,7 +440,12 @@ class Handler(BaseHTTPRequestHandler):
             scope = scope_of(query, s.default_scope)
             if not within(scope, who.scope):
                 scope = who.scope
-            listed = self.gateway.models(scope, with_aliases=True)
+            if who.alias:  # this key's one model, whatever scope is asked for
+                scope = who.scope
+                listed = [m for m in self.gateway.models("cloud", with_aliases=True)
+                          if m.id == who.alias and within(m.cls, who.scope)]  # fmt: skip
+            else:
+                listed = self.gateway.models(scope, with_aliases=True)
             self._send(200, {"object": "list", "scope": scope, "data": [m.listed() for m in listed]})
             return 200
         if method == "POST" and path in ("/v1/chat/completions", "/chat/completions"):
@@ -427,6 +458,21 @@ class Handler(BaseHTTPRequestHandler):
             raise GatewayError(400, "name a model, as GET /v1/models lists them", "model_required")
         if not isinstance(body.get("messages"), list) or not body["messages"]:
             raise GatewayError(400, "messages must be a non-empty list", "messages_required")
+        if who.alias and model != who.alias:
+            raise GatewayError(403, f"this key may use the model {who.alias} only", "model_not_allowed")
+        self.gateway.clients.admit(who)
+        self.tokens = self.written = 0
+        if who.tokens is not None:
+            self.asked = len(json.dumps([body["messages"], body.get("tools") or []], ensure_ascii=False))
+            if body.get("stream"):  # the answer then says what it used
+                options = body.get("stream_options")
+                body["stream_options"] = {**(options if isinstance(options, dict) else {}), "include_usage": True}
+        try:
+            return self._serve(body, who, model)
+        finally:
+            self.payer = None  # a connection serves several requests
+
+    def _serve(self, body: dict[str, Any], who: Client, model: str) -> int:
         if grant := self.gateway.emergency.applies(who.name, model):
             return self._emergency(body, who, model, grant)
         source, slug, resolved = self.gateway.resolve(model)
@@ -435,20 +481,33 @@ class Handler(BaseHTTPRequestHandler):
                                     f"{resolved} is {source.cls}", "model_not_allowed")  # fmt: skip
         answer = self.gateway.answer(source, slug, body, time.monotonic() + self.gateway.s.timeout)
         said = {"x-model-resolved": resolved, **({"x-engine": answer.engine} if isinstance(answer, Relay) and answer.engine else {})}
-        return self._answer(answer, resolved, bool(body.get("stream")), said)
+        return self._paid(who, answer, resolved, bool(body.get("stream")), said)
+
+    def _paid(self, who: Client, answer: dict[str, Any] | Relay, resolved: str, stream: bool,
+              said: dict[str, str]) -> int:
+        """Send the answer; one that is no error counts against the key's budget, also when the
+        client hangs up in the middle of it.
+        """
+        if who.tokens is not None and (not isinstance(answer, Relay) or answer.status < 400):
+            self.payer = who
+        try:
+            return self._answer(answer, resolved, stream, said)
+        finally:
+            self._count()
 
     def _emergency(self, body: dict[str, Any], who: Client, model: str, grant: dict[str, Any]) -> int:
         """Only the header that marks the data is read from the client; where the request
         goes is the grant's alone."""
         found = self.gateway.emergency.serve(who.name, model, grant, body, self.headers.get_all("x-data-class") or [],
                                              time.monotonic() + self.gateway.s.timeout)  # fmt: skip
-        return self._answer(found.found, found.model, found.stream, found.headers)
+        return self._paid(who, found.found, found.model, found.stream, found.headers)
 
     def _answer(self, answer: dict[str, Any] | Relay, resolved: str, stream: bool, said: dict[str, str]) -> int:
         if isinstance(answer, Relay):
             return self._relay(answer, resolved, said)
         answer["model"] = resolved
-        self.tokens = used(answer)
+        self.tokens, self.written = used(answer), spoken(answer)
+        self._count()
         if stream:
             data = chunks(answer)
             self._headers(200, "text/event-stream", len(data), said)
@@ -463,14 +522,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if "event-stream" not in answer.content_type:
                 data = stream.read()
+                self.written = len(data)
                 try:
                     found = json.loads(data)
+                    self.tokens, self.written = used(found), spoken(found)
                     if isinstance(found, dict) and "model" in found:
                         found["model"] = model
-                        self.tokens = used(found)
                         data = json.dumps(found).encode()
                 except ValueError:
                     pass
+                self._count()
                 self._headers(answer.status, answer.content_type, len(data), said)
                 self.wfile.write(data)
                 return answer.status
@@ -481,11 +542,15 @@ class Handler(BaseHTTPRequestHandler):
                         event = json.loads(line[6:])
                         event["model"] = model
                         self.tokens = used(event) or self.tokens
+                        self.written += spoken(event)
                         line = f"data: {json.dumps(event)}\n".encode()
                     except ValueError:
                         pass
+                elif line.startswith(b"data: [DONE]"):
+                    self._count()
                 self.wfile.write(f"{len(line):x}\r\n".encode() + line + b"\r\n")
                 self.wfile.flush()
+            self._count()
             self.wfile.write(b"0\r\n\r\n")
             return answer.status
         finally:
