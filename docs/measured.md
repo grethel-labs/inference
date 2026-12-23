@@ -136,8 +136,20 @@ beside the weights) has `ctx-checkpoints 8` and `cache-ram 8192` but keeps the d
 batch: with 1024 its estimate is 65,785 MiB. `qwen4-35b-a3b-q8-ple` keeps 0 / 0: with
 the RAM cache its long estimate is 71,804 MiB.
 
-Not certain, to be measured again: from 18:52 UTC the production engine started on the
-same host while these tests ran, so the no-draft row, the memory each variant takes on
-the GPU (about +1.3 GiB for `ubatch-size 1024`, +3.8 GiB for 2048, read then) and the
-long profile with these options (0.23 / 0.38 / 0.35 s, 46 tokens/s, loaded) are not
-yet clean measurements.
+Measured again on 23 December 2026 with nothing else loaded (the first run on 22 December
+overlapped with the production engine from 18:52 UTC, which made its memory figures too
+high). GPU memory (GTT) once the model is loaded, cold prompt speed and generation:
+
+| Profile, options (with `ctx-checkpoints 8`, `cache-ram 8192`) | GTT loaded | Cold prompt tokens/s | Generated tokens/s |
+| --- | --- | --- | --- |
+| fast, `ubatch-size` 512 (default) | 23.5 GiB | 651 | 51.4 / 63.5 / 42.5 |
+| fast, `ubatch-size 1024` | 24.7 GiB | 709–764 | 51.1–54.1 / 61.9–65.2 / 42.9–46.2 |
+| fast, `ubatch-size 2048` | 27.2 GiB | 750 | 52.4 / 64.7 / 42.8 |
+| fast without the draft head, `ubatch-size 1024` | 21.8 GiB | 764 | 42.4 / 42.7 / 42.3 |
+| long, `ubatch-size` 512 | 33.2 GiB | 692 | 45.1 / 47.3 / 46.1 |
+| long, `ubatch-size 1024` | 35.3 GiB | 761–775 | 42.5–44.6 |
+
+The prefix results held in both profiles: 0.22–0.25 s with the same prefix, 0.35–0.42 s
+for a conversation, 0.37–0.44 s back to the first prefix after another one. The RAM
+prompt cache is host memory and fills only as prompts are kept (at most 8 GiB). The MTP
+head costs about 3 GiB and gives about 25 % more tokens per second.
