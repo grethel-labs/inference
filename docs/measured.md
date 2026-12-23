@@ -143,7 +143,7 @@ high). GPU memory (GTT) once the model is loaded, cold prompt speed and generati
 | Profile, options (with `ctx-checkpoints 8`, `cache-ram 8192`) | GTT loaded | Cold prompt tokens/s | Generated tokens/s |
 | --- | --- | --- | --- |
 | fast, `ubatch-size` 512 (default) | 23.5 GiB | 651 | 51.4 / 63.5 / 42.5 |
-| fast, `ubatch-size 1024` | 24.7 GiB | 709–764 | 51.1–54.1 / 61.9–65.2 / 42.9–46.2 |
+| fast, `ubatch-size 1024` | 24.7 GiB | 694–725 | 51.1–54.1 / 61.9–65.2 / 42.9–46.2 |
 | fast, `ubatch-size 2048` | 27.2 GiB | 750 | 52.4 / 64.7 / 42.8 |
 | fast without the draft head, `ubatch-size 1024` | 21.8 GiB | 764 | 42.4 / 42.7 / 42.3 |
 | long, `ubatch-size` 512 | 33.2 GiB | 692 | 45.1 / 47.3 / 46.1 |
