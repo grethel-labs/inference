@@ -313,6 +313,12 @@ def kept_files(given: Settings, paths: ContainerPaths) -> set[str]:
             for f in control.entry_files(models[mid])}  # fmt: skip
 
 
+def running_digests(given: Settings, paths: ContainerPaths, config: Config) -> dict[str, str]:
+    """The digest of the entry each model of `config` starts with (`active.entry_sha256`)."""
+    models = {**table.load(given.table), **control.custom(paths)}
+    return {m.id: control.entry_digest(models[m.id]) for m in config.models if m.id in models}
+
+
 def names_of(config: Config) -> list[str]:
     own = [] if config.host in ("0.0.0.0", "::") else [config.host]  # noqa: S104
     return [*config.names, *own, socket.gethostname(), "localhost", "127.0.0.1"]
@@ -548,8 +554,10 @@ class Supervisor:
                 self.stop()
                 self.note(result="failed", reason=f"{reason}; the previous configuration: {again}", **wanted)
                 raise
+            control.write_running(self.paths, {})  # the last good configuration: not from the stored entries
             self.note(result="rolled_back", reason=reason, wanted=wanted["models"], estimated_memory=self.estimates, **manage.describe(old))
             return old
+        control.write_running(self.paths, running_digests(given, self.paths, config))
         if given.trial:  # not the last good configuration, and nothing is deleted
             self.note(result="trial", **wanted)
             return config
@@ -581,6 +589,7 @@ class Supervisor:
         except (Invalid, json.JSONDecodeError, UnicodeError, OSError) as exc:
             control.write_active(self.paths, before)
             return given, running, 400, {"error": f"not a valid configuration: {exc}", "stage": "configuration"}
+        digests = running_digests(new_given, self.paths, wanted)  # the entry as loaded, not as it may change meanwhile
         began = time.monotonic()
         files.say(f"switching to {mid} ({profile}): unloading {', '.join(m.id for m in running.models)} first")
         self.stop()
@@ -610,6 +619,7 @@ class Supervisor:
                       estimated_memory=self.estimates, **manage.describe(running))  # fmt: skip
             return given, running, 502, {"error": reason, "stage": stage, "restored": restored}
         files.write(self.paths.applied, wanted.canonical(), 0o644)
+        control.write_running(self.paths, digests)
         previous = [m.id for m in running.models if m.id != mid]
         control.write_held(self.paths, [*(i for i in control.read_held(self.paths) if i != mid), *previous])
         self.serving = True

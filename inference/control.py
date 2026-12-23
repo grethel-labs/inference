@@ -36,6 +36,7 @@ With a mounted configuration file the list is the file's and cannot be changed h
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import os
@@ -117,6 +118,34 @@ def write_active(paths: ContainerPaths, chosen: dict[str, str] | None) -> None:
         (paths.etc / "active.json").unlink(missing_ok=True)
     else:
         files.write(paths.etc / "active.json", json.dumps(chosen) + "\n", 0o600)
+
+
+UNSIGNED = ("checked", "needs", "note")  # what the engine fills in itself: not in the digest
+
+
+def entry_digest(entry: dict[str, Any]) -> str:
+    """SHA-256 of an entry without checked, needs and note: JSON with sorted keys, the
+    separators "," and ":", UTF-8 (not escaped). OpsTend computes it over the entry it would
+    post and compares it with `active.entry_sha256`.
+    """
+    kept = {k: v for k, v in entry.items() if k not in UNSIGNED}
+    return hashlib.sha256(json.dumps(kept, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+
+
+def read_running(paths: ContainerPaths) -> dict[str, str]:
+    """The digest of the entry each running model was started with (in memory: llama-server
+    starts again with the container).
+    """
+    try:
+        found = json.loads((paths.run / "running.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in found.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(found, dict) else {}
+
+
+def write_running(paths: ContainerPaths, digests: dict[str, str]) -> None:
+    paths.run.mkdir(parents=True, exist_ok=True)
+    files.write(paths.run / "running.json", json.dumps(digests, sort_keys=True) + "\n", 0o644)
 
 
 def read_held(paths: ContainerPaths) -> list[str]:
@@ -244,6 +273,18 @@ class Control:
         except ValueError:
             return 0
 
+    def active(self, entries: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+        """The chosen model and profile, the digest of the entry it runs with and whether the
+        stored entry differs from that (new options take effect at the next /active).
+        """
+        chosen = read_active(self.paths)
+        if chosen is None:
+            return None
+        running = read_running(self.paths).get(chosen["id"])
+        stored = entries.get(chosen["id"])
+        changed = running is None or stored is None or entry_digest(stored) != running
+        return {**chosen, "entry_sha256": running, "entry_changed": changed}
+
     def profile_fits(self, entry: dict[str, Any], freed: int | None = None,
                      remote: bool = False) -> dict[str, dict[str, Any]]:  # fmt: skip
         """Per profile: its context, whether it drafts, the memory it needs and whether that fits."""
@@ -303,6 +344,7 @@ class Control:
                                "checks": checked.get(a.file.sha256)} for a in selected.artifacts if a.enabled],
                 "template": entry["template"], "source": f"{entry['repository']}@{entry['revision']} {entry['file']}",
                 "custom": mid not in self.base, "profiles": self.profile_fits(entry, freed),
+                "entry_sha256": entry_digest(entry),
             }  # fmt: skip
             result = checked.get(entry["sha256"])
             if result:
@@ -315,7 +357,7 @@ class Control:
         refused = {i: d for i, d in downloads.items() if d.get("state") == "failed" and i not in entries}
         scan = self.screen.scanner.describe() if self.screen.scanner else {"enabled": False}
         return {"memory_mb": limit, "gpu": self.gpu, "fixed": self.fixed, "models": listed, "refused": refused,
-                "active": read_active(self.paths), "trial": self.trial,
+                "active": self.active(entries), "trial": self.trial,
                 "observed_memory": memory.observed(), "malware_scan": scan, "discovery": self.discovery.listed(self.verification),
                 "discovery_verification": self.verification}  # fmt: skip
 
@@ -444,11 +486,12 @@ class Control:
             known = self.table.get(mid)
             if known is not None and pinned_files(known) != pins:
                 return 409, {"error": f"the id {mid!r} names other files here"}
-            if known is not None and {k: v for k, v in known.items() if k not in ("checked", "needs", "note")} != {
-                    k: v for k, v in entry.items() if k not in ("checked", "needs", "note")}:
-                return 409, {"error": f"the id {mid!r} is taken by another entry"}
             if self.downloads.get(mid, {}).get("state") == "downloading":
                 return 202, {"id": mid, "state": "downloading", **self.downloads[mid]}
+            update = known is not None and entry_digest(known) != entry_digest(entry)
+        if update and known is not None and all(self.paths.model_file(f.sha256).exists() and self._have(f) == f.size
+                          for f in entry_files(known)):  # fmt: skip
+            return self.update_entry(mid, entry)
         scans = {}
         for repository, revision, path, sha, size in pins:
             try:
@@ -485,6 +528,29 @@ class Control:
             self.downloads[mid] = {"state": "downloading", "pinned": pinned, "hugging_face_scan": scans}
         threading.Thread(target=self._download, args=(mid, entry), kwargs={"offer": False}, daemon=True).start()
         return 202, {"id": mid, "state": "downloading", "pinned": pinned}
+
+    def update_entry(self, mid: str, entry: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Other options, profiles or template for files that are here: the entry is
+        replaced and nothing is downloaded or restarted; the next /active loads it.
+        """
+        try:
+            for name in profiles.resolve(entry):
+                validate_model_settings(parse_model(self.profiled(entry, name), table.SOURCE), self.backend, {}, self.budget)
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        fits = self.profile_fits(entry)
+        if not any(p["fits"] for p in fits.values()):
+            reasons = "; ".join(f"{name}: {p.get('problem')}" for name, p in fits.items())
+            return 422, {"error": f"{mid} fits the memory in no profile ({reasons})", "profiles": fits}
+        if entry["needs"]["memory_mb"] == 0:
+            entry["needs"]["memory_mb"] = min(p["memory_mb"] for p in fits.values() if p["fits"])
+        with self.lock:
+            kept = custom(self.paths)
+            kept[mid] = entry
+            files.write(self.paths.etc / "custom.json", json.dumps(kept, indent=1) + "\n", 0o600)
+            self.table[mid] = entry
+        files.say(f"{mid}: its entry was replaced; it takes effect when the model is made active again")
+        return 200, {"id": mid, "state": "updated", "entry_sha256": entry_digest(entry)}
 
     def activate(self, given: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """Checks that need nothing unloaded, then the switch by process 1."""
