@@ -86,7 +86,10 @@ Hub's API again before anything else:
 | `422 {"error", "profiles"}` | the model fits the memory in no profile |
 | `507` | the models volume cannot hold the files that are missing and 5 % more |
 
-Adding does not restart or unload anything. The model is kept on disk
+Adding does not restart or unload anything. A held entry is checked with its profiles,
+not with `INFERENCE_CONTEXT`: a model whose `context_max` is below the engine's context is
+taken when one of its profiles fits (a model offered by id or by `INFERENCE_MODELS` still
+runs with `INFERENCE_CONTEXT` and must take it). The model is kept on disk
 (`state/held.json`) but offered only once it is made active. The same entry again (same id,
 same pins) fetches only files that are missing, also for the active model, which keeps
 answering; other pins under the same id are refused (`409`).

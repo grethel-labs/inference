@@ -163,6 +163,37 @@ class EntryFormTest(unittest.TestCase):
         self.assertEqual(control.entry_digest(same), "75396ce02f0280f1afe8aff01a0713471f57006ae9cb802e444e3e6db8957d66")
 
 
+class SmallContextTest(unittest.TestCase):
+    """INFERENCE_CONTEXT of a big engine (262,144) and a held entry that takes at most 32,768."""
+
+    def setUp(self):
+        top = Path(tempfile.mkdtemp())
+        self.paths = ContainerPaths(top / "data", top / "engine", top / "run")
+        self.paths.etc.mkdir(parents=True)
+        self.paths.models.mkdir(parents=True)
+        self.small = full("small", NEW, "new.gguf", checked="2026-12-23", needs={"memory_mb": 1024, "gpu": False},
+                          context=32768, context_max=32768,
+                          profiles={"fast": {"context": 32768, "draft": False}, "long": {"context": 32768, "draft": False}})
+        self.paths.model_file(hashlib.sha256(NEW).hexdigest()).write_bytes(NEW)
+        self.control = control.Control(self.paths, {"small": self.small}, [], False, False, lambda: None,
+                                       configuration=lambda entry: control.table.model(entry, False, 262144))
+
+    def test_a_held_entry_is_checked_with_its_profiles_not_the_engine_context(self):
+        with mock.patch.object(control.artifacts, "admit"):
+            self.control._download("small", self.small, offer=False)
+        self.assertEqual(self.control.downloads["small"]["state"], "done", self.control.downloads["small"])
+        self.assertIn("small", control.read_held(self.paths))
+        listed = {m["id"]: m for m in self.control.models()["models"]}["small"]
+        self.assertIsNone(listed["configuration_error"])
+        self.assertEqual(listed["context"], 32768)
+
+    def test_an_offered_entry_still_needs_the_engine_context(self):
+        with mock.patch.object(control.artifacts, "admit"):
+            self.control._download("small", self.small, offer=True)
+        self.assertEqual(self.control.downloads["small"]["state"], "failed")
+        self.assertIn("262144", self.control.downloads["small"]["error"])
+
+
 class SharedFileTest(unittest.TestCase):
     def test_deleting_one_of_two_entries_keeps_their_shared_file(self):
         top = Path(tempfile.mkdtemp())

@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from inference import admission, artifacts, discovery, files, gguf, malware, memory, profiles, screen, table, templates
-from inference.config import PICKLE, Config, File, Invalid, parse_model, validate_model_settings
+from inference.config import PICKLE, Config, File, Invalid, Model, parse_model, validate_model_settings
 from inference.render import ContainerPaths
 
 ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -285,6 +285,25 @@ class Control:
         changed = running is None or stored is None or entry_digest(stored) != running
         return {**chosen, "entry_sha256": running, "entry_changed": changed}
 
+    def checked(self, entry: dict[str, Any], offered: bool) -> Model:
+        """The model as it would run. An offered one takes the engine's settings
+        (INFERENCE_CONTEXT); one that is only held runs in a profile once it is made
+        active, so the first profile that the engine takes decides.
+        """
+        if offered:
+            model = parse_model(self.configuration(entry), table.SOURCE)
+            validate_model_settings(model, self.backend, {}, self.budget)
+            return model
+        problems = []
+        for name in profiles.resolve(entry):
+            try:
+                model = parse_model(self.profiled(entry, name), table.SOURCE)
+                validate_model_settings(model, self.backend, {}, self.budget)
+                return model
+            except ValueError as exc:
+                problems.append(f"{name}: {exc}")
+        raise Invalid("; ".join(problems) or f"{entry['id']}: no profile")
+
     def profile_fits(self, entry: dict[str, Any], freed: int | None = None,
                      remote: bool = False) -> dict[str, dict[str, Any]]:  # fmt: skip
         """Per profile: its context, whether it drafts, the memory it needs and whether that fits."""
@@ -321,8 +340,7 @@ class Control:
             downloaded = all(self.paths.model_file(f.sha256).exists() and self._have(f) == f.size for f in needed)
             need = entry["needs"]
             try:
-                selected = parse_model(self.configuration(entry), table.SOURCE)
-                validate_model_settings(selected, self.backend, {}, self.budget)
+                selected = self.checked(entry, mid in offered)
                 problem = None
             except ValueError as exc:
                 selected = parse_model(table.model(entry), table.SOURCE)
@@ -601,8 +619,7 @@ class Control:
 
     def _download(self, mid: str, entry: dict[str, Any], offer: bool = True) -> None:
         try:
-            model = parse_model(self.configuration(entry), table.SOURCE)
-            validate_model_settings(model, self.backend, {}, self.budget)
+            model = self.checked(entry, offer)
             estimate = memory.estimate(model, self.backend, self.unified, {}, profile=entry.get("memory_profile"))
             if self.budget is not None and (estimate["estimated_total_bytes"] or sum(f.size for f in model.files())) > self.budget * memory.MIB:
                 raise RuntimeError(f"{mid} exceeds the {self.budget} MiB memory budget")
