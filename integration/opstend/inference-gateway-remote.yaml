@@ -20,6 +20,7 @@ uses:
   - {slot: ai-engine, required: false, many: true, service: gateway}
 prefers:
   apart_from: [{slot: ai-engine}]
+web: {service: gateway, port: 9445, https: true, path: /ui/}  # the management page
 services:
   - name: gateway
     image: ghcr.io/grethel-labs/inference-gateway:unreleased

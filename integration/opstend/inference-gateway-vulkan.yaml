@@ -16,6 +16,7 @@ program:
   summary: "Local models run on the graphics card; subscriptions and cloud providers too."
   order: 10
 provides: [ai-model]
+web: {service: gateway, port: 9445, https: true, path: /ui/}  # the management page
 services:
   - name: gateway
     image: ghcr.io/grethel-labs/inference-gateway:unreleased

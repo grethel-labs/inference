@@ -6,6 +6,20 @@
       "additionalProperties": false,
       "description": "Buttons for changing actions; each asks for its input first.",
       "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,30}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Names the section in links and for Zorec (panel 1.1); without one, its place on the page counts (1, 2, \u2026)",
+          "title": "Id"
+        },
         "type": {
           "const": "actions",
           "description": "`actions`",
@@ -47,6 +61,22 @@
       "title": "AdapterStatus",
       "type": "string"
     },
+    "Apply": {
+      "additionalProperties": false,
+      "description": "An action of the adapter that passes the setting's value on to software that keeps\nit in its own database. OpsTend calls it after the health checks at every start, move,\nupdate and change, with `{\"value\": ...}` on stdin (docs/adapters.md).",
+      "properties": {
+        "action": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,30}$",
+          "title": "Action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "Apply",
+      "type": "object"
+    },
     "Button": {
       "additionalProperties": false,
       "description": "A button of an `actions` section.",
@@ -70,6 +100,46 @@
         "label"
       ],
       "title": "Button",
+      "type": "object"
+    },
+    "ClosedPath": {
+      "additionalProperties": false,
+      "description": "A path of a port that should not be open under a public name by itself, such as an\nadministration page. Publishing the port blocks it, and everything below it, unless a\nperson chooses otherwise; in the local network it stays reachable.",
+      "properties": {
+        "service": {
+          "description": "The service with the port",
+          "maxLength": 60,
+          "minLength": 1,
+          "title": "Service",
+          "type": "string"
+        },
+        "port": {
+          "description": "Its container port",
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "path": {
+          "description": "Such as /admin; what is below it is meant too",
+          "title": "Path",
+          "type": "string"
+        },
+        "label": {
+          "description": "What is there, for people",
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "port",
+        "path",
+        "label"
+      ],
+      "title": "ClosedPath",
       "type": "object"
     },
     "Column": {
@@ -378,6 +448,20 @@
       "additionalProperties": false,
       "description": "Values with labels, read from one object.",
       "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,30}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Names the section in links and for Zorec (panel 1.1); without one, its place on the page counts (1, 2, \u2026)",
+          "title": "Id"
+        },
         "type": {
           "const": "facts",
           "description": "`facts`",
@@ -442,6 +526,20 @@
       "additionalProperties": false,
       "description": "Fields from the input schema of `submit`, filled with the current values.",
       "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,30}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Names the section in links and for Zorec (panel 1.1); without one, its place on the page counts (1, 2, \u2026)",
+          "title": "Id"
+        },
         "type": {
           "const": "form",
           "description": "`form`",
@@ -604,6 +702,20 @@
       "additionalProperties": false,
       "description": "The service's own interface, only through a publication of this application.",
       "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,30}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Names the section in links and for Zorec (panel 1.1); without one, its place on the page counts (1, 2, \u2026)",
+          "title": "Id"
+        },
         "type": {
           "const": "link",
           "description": "`link`",
@@ -783,7 +895,7 @@
     },
     "Panel": {
       "additionalProperties": false,
-      "description": "Pages the application brings into OpsTend's web app (panel v1).",
+      "description": "Pages the application brings into OpsTend's web app (panel v1.1).",
       "properties": {
         "texts": {
           "additionalProperties": {
@@ -840,6 +952,19 @@
           ],
           "default": null,
           "title": "Hostname"
+        },
+        "proxy_protocol": {
+          "anyOf": [
+            {
+              "const": "v1",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proxy Protocol"
         }
       },
       "required": [
@@ -1380,6 +1505,41 @@
           ],
           "default": null,
           "title": "Template"
+        },
+        "apply": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Apply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "subscription": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Subscription"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "hash": {
+          "anyOf": [
+            {
+              "const": "argon2id",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hash"
         }
       },
       "required": [
@@ -1415,7 +1575,8 @@
         "vulnerability-data",
         "storage",
         "public-entry",
-        "ai-engine"
+        "ai-engine",
+        "password-manager"
       ],
       "title": "Slot",
       "type": "string"
@@ -1537,10 +1698,46 @@
       "title": "SourceBuild",
       "type": "object"
     },
+    "Subscription": {
+      "additionalProperties": false,
+      "description": "The setting is one field of a subscription credential (docs/design-subscriptions.md).",
+      "properties": {
+        "service": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$",
+          "title": "Service",
+          "type": "string"
+        },
+        "field": {
+          "pattern": "^[a-z][a-z0-9_]{0,39}$",
+          "title": "Field",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "field"
+      ],
+      "title": "Subscription",
+      "type": "object"
+    },
     "Table": {
       "additionalProperties": false,
       "description": "Rows read from a list of objects, with buttons per row.",
       "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,30}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Names the section in links and for Zorec (panel 1.1); without one, its place on the page counts (1, 2, \u2026)",
+          "title": "Id"
+        },
         "type": {
           "const": "table",
           "description": "`table`",
@@ -1584,6 +1781,79 @@
           "maxItems": 6,
           "title": "Row Actions",
           "type": "array"
+        },
+        "draw": {
+          "anyOf": [
+            {
+              "enum": [
+                "flow",
+                "timeline"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Draw the rows above the table (panel 1.1): `flow`, stations in the order of the list, or `timeline`, what happened with the newest first",
+          "title": "Draw"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `draw`: the column that names each station",
+          "title": "Name"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `draw`: a column with a few words beside the name",
+          "title": "Note"
+        },
+        "by": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `draw`: in a flow, a column with what is said on the way there; in a timeline, a column that says `person` where a person did it",
+          "title": "By"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `draw: timeline`: the column with the time (ISO 8601)",
+          "title": "When"
         }
       },
       "required": [
@@ -1719,6 +1989,45 @@
         "path"
       ],
       "title": "VolumeSpec",
+      "type": "object"
+    },
+    "WebInterface": {
+      "additionalProperties": false,
+      "description": "The port where the software serves its own pages to people in a browser.",
+      "properties": {
+        "service": {
+          "description": "The service with the port",
+          "maxLength": 60,
+          "minLength": 1,
+          "title": "Service",
+          "type": "string"
+        },
+        "port": {
+          "description": "Its container port",
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "https": {
+          "default": false,
+          "description": "Whether the port itself speaks HTTPS",
+          "title": "Https",
+          "type": "boolean"
+        },
+        "path": {
+          "default": "/",
+          "description": "Where the pages start",
+          "pattern": "^/[A-Za-z0-9._~/-]{0,200}$",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "port"
+      ],
+      "title": "WebInterface",
       "type": "object"
     }
   },
@@ -1927,10 +2236,29 @@
       ],
       "default": null
     },
+    "closed_paths": {
+      "items": {
+        "$ref": "#/$defs/ClosedPath"
+      },
+      "maxItems": 16,
+      "title": "Closed Paths",
+      "type": "array"
+    },
     "program": {
       "anyOf": [
         {
           "$ref": "#/$defs/ProgramInfo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "web": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WebInterface"
         },
         {
           "type": "null"
