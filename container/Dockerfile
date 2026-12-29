@@ -35,9 +35,11 @@ COPY container/yara-x.json /app/container/yara-x.json
 # ClamAV, used only with INFERENCE_MALWARE_SCAN=on (docs/model-files.md): Debian's
 # packages in the version pinned in container/clamav.json, kept only with their SHA-256.
 # Its signatures are not part of the image: freshclam fetches them into /data/state.
+# clamav-base needs a sysusers tool; installed here, with the package lists it comes from.
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update -q; \
+    apt-get install -y -q --no-install-recommends systemd-standalone-sysusers; \
     python3 -B /app/bin/container build-scanner --arch "$TARGETARCH" --format json; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
